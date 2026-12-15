@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
     AlertCircle, Calendar, Clock, CreditCard, Download,
     Package, Receipt, RefreshCw, Truck,
-    Users, Wallet
+    Users, Wallet, Zap
 } from 'lucide-react';
 import {
     Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer,
@@ -41,6 +41,42 @@ const formatAxisINR = (val) => {
     if (n >= 100000) return `${(n / 100000).toFixed(1)}L`;
     if (n >= 1000) return `${(n / 1000).toFixed(0)}k`;
     return n;
+};
+
+const Sparkline = ({ data, color = '#fff', height = 40 }) => {
+    if (!data || data.length < 2) return null;
+    const max = Math.max(...data);
+    const min = Math.min(...data);
+    const range = max - min || 1;
+    const points = data
+        .map((d, i) => {
+            const x = (i / (data.length - 1)) * 100;
+            const y = 100 - ((d - min) / range) * 100;
+            return `${x},${y}`;
+        })
+        .join(' ');
+    const gradId = `sales-spark-${color.replace('#', '')}`;
+
+    return (
+        <svg viewBox="0 0 100 100" className="w-full overflow-visible" height={height} preserveAspectRatio="none">
+            <defs>
+                <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
+                    <stop offset="0%" stopColor={color} stopOpacity="0.3" />
+                    <stop offset="100%" stopColor={color} stopOpacity="0" />
+                </linearGradient>
+            </defs>
+            <path d={`M0,100 ${points} L100,100 Z`} fill={`url(#${gradId})`} stroke="none" />
+            <polyline
+                fill="none"
+                stroke={color}
+                strokeWidth="2.5"
+                points={points}
+                vectorEffect="non-scaling-stroke"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+            />
+        </svg>
+    );
 };
 
 const FinancialTooltip = ({ active, payload, label }) => {
@@ -274,61 +310,101 @@ const SalesAnalytics = ({ theme: t }) => {
             </div>
 
             {/* ===================================================================== */}
-            {/* TOP 4-CARD KPI ROW (MATCHES HOMEPAGE SIZE)                            */}
+            {/* TOP 4-CARD KPI ROW (MATCHES ENQUIRY STATS & HOMEPAGE DESIGN)          */}
             {/* ===================================================================== */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                {/* 1. Net Profit */}
-                <div className={`p-4 rounded-2xl bg-gradient-to-br ${themeMeta.gradient} text-white shadow-sm`}>
-                    <div className="flex items-center justify-between mb-2">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-white/80">Net Profit</span>
-                        <Wallet className="w-4 h-4 text-white/80" />
-                    </div>
-                    <div className="text-2xl font-black tabular-nums" title={formatINR(s.netProfit)}>
-                        {formatINR(s.netProfit)}
-                    </div>
-                    <p className="text-[11px] font-semibold text-white/85 mt-1 truncate">
-                        EV {formatCompactINR(s.evNetProfit)} · Bajaj {formatCompactINR(s.bajajNetProfit)}
-                    </p>
-                </div>
+            {(() => {
+                const profitSparkData = monthlyData.map((m) => Number(m.profit) || 0);
+                const expensePctOfProfit = s.netProfit > 0 ? Math.min(100, Math.round(((s.totalExpenses || 0) / s.netProfit) * 100)) : 0;
+                return (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                        {/* 1. Net Profit (Theme Gradient + Watermark + Sparkline) */}
+                        <div className={`relative p-5 rounded-2xl overflow-hidden shadow-lg text-white bg-gradient-to-br ${themeMeta.gradient}`}>
+                            <div className="absolute top-0 right-0 p-3 opacity-10 pointer-events-none">
+                                <Wallet className="w-20 h-20" />
+                            </div>
+                            <div className="relative z-10 flex flex-col h-full justify-between">
+                                <div>
+                                    <p className="text-white/90 font-bold text-[11px] uppercase tracking-wider">Net Profit</p>
+                                    <h3 className="text-2xl lg:text-[26px] font-black mt-1.5 tracking-tight tabular-nums" title={formatINR(s.netProfit)}>
+                                        {formatINR(s.netProfit)}
+                                    </h3>
+                                </div>
+                                <div className="flex items-end justify-between gap-2 mt-3">
+                                    <div className="h-10 w-28 opacity-90">
+                                        <Sparkline data={profitSparkData} color="#fff" height={40} />
+                                    </div>
+                                    <span className="text-[10px] font-bold text-white/85 text-right whitespace-nowrap">
+                                        EV {formatCompactINR(s.evNetProfit)} · Baj {formatCompactINR(s.bajajNetProfit)}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
 
-                {/* 2. Total Expenses */}
-                <div className="p-4 rounded-2xl bg-slate-900 text-white shadow-sm">
-                    <div className="flex items-center justify-between mb-2">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Expense</span>
-                        <Receipt className="w-4 h-4 text-rose-400" />
-                    </div>
-                    <div className="text-2xl font-black tabular-nums">{formatINR(s.totalExpenses)}</div>
-                    <p className="text-[11px] font-medium text-slate-400 mt-1 truncate">
-                        Net: <span className={s.netAfterExpense >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>{formatINR(s.netAfterExpense)}</span>
-                    </p>
-                </div>
+                        {/* 2. Expense (White Card + Icon Badge + Progress Bar) */}
+                        <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-[0_2px_10px_-3px_rgba(0,0,0,0.05)] hover:shadow-md transition-all group flex flex-col justify-between">
+                            <div className="flex justify-between items-start mb-2">
+                                <div>
+                                    <p className="text-slate-400 font-bold text-[11px] uppercase tracking-wider">Expense</p>
+                                    <h3 className="text-2xl lg:text-[26px] font-black text-slate-800 mt-1 tabular-nums">
+                                        {formatINR(s.totalExpenses)}
+                                    </h3>
+                                </div>
+                                <div className="p-2.5 rounded-xl bg-rose-50 text-rose-600 group-hover:scale-105 transition-transform">
+                                    <Receipt className="w-5 h-5" />
+                                </div>
+                            </div>
+                            <div>
+                                <div className="w-full bg-slate-100 h-2 rounded-full mt-2 overflow-hidden">
+                                    <div
+                                        className="bg-rose-500 h-full rounded-full transition-all duration-700"
+                                        style={{ width: `${expensePctOfProfit}%` }}
+                                    />
+                                </div>
+                                <p className="text-[11px] text-slate-400 mt-2 font-bold text-right truncate">
+                                    Net: <span className={s.netAfterExpense >= 0 ? 'text-emerald-600' : 'text-rose-600'}>{formatINR(s.netAfterExpense)}</span>
+                                </p>
+                            </div>
+                        </div>
 
-                {/* 3. Downpayment */}
-                <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-2xs">
-                    <div className="flex items-center justify-between mb-2">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Downpayment</span>
-                        <CreditCard className={`w-4 h-4 ${t.text}`} />
-                    </div>
-                    <div className="text-2xl font-black text-slate-900 tabular-nums" title={formatINR(s.totalPaid)}>
-                        {formatINR(s.totalPaid)}
-                    </div>
-                    <p className="text-[11px] font-medium text-slate-500 mt-1 truncate">
-                        Sales {formatCompactINR(s.totalRevenue)} · Loan {formatCompactINR(s.totalLoan)}
-                    </p>
-                </div>
+                        {/* 3. Downpayment (White Card + Amber Icon Badge + Pill Badge) */}
+                        <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-[0_2px_10px_-3px_rgba(0,0,0,0.05)] hover:shadow-md transition-all group flex flex-col justify-between">
+                            <div className="flex justify-between items-start mb-3">
+                                <div>
+                                    <p className="text-slate-400 font-bold text-[11px] uppercase tracking-wider">Downpayment</p>
+                                    <h3 className="text-2xl lg:text-[26px] font-black text-slate-800 mt-1 tabular-nums" title={formatINR(s.totalPaid)}>
+                                        {formatINR(s.totalPaid)}
+                                    </h3>
+                                </div>
+                                <div className="p-2.5 rounded-xl bg-amber-50 text-amber-600 group-hover:scale-105 transition-transform">
+                                    <CreditCard className="w-5 h-5" />
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 bg-slate-50 px-2.5 py-1 rounded-lg w-fit">
+                                <Zap className="h-3 w-3 text-amber-500 shrink-0" />
+                                <span>Sales {formatCompactINR(s.totalRevenue)} · Loan {formatCompactINR(s.totalLoan)}</span>
+                            </div>
+                        </div>
 
-                {/* 4. Pending Dues */}
-                <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-2xs">
-                    <div className="flex items-center justify-between mb-2">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Dues</span>
-                        <AlertCircle className="w-4 h-4 text-amber-500" />
+                        {/* 4. Dues (White Card + Indigo Icon Badge + Caption) */}
+                        <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-[0_2px_10px_-3px_rgba(0,0,0,0.05)] hover:shadow-md transition-all group flex flex-col justify-between">
+                            <div className="flex justify-between items-start mb-3">
+                                <div>
+                                    <p className="text-slate-400 font-bold text-[11px] uppercase tracking-wider">Dues</p>
+                                    <h3 className="text-2xl lg:text-[26px] font-black text-slate-800 mt-1 tabular-nums">
+                                        {formatINR(s.pendingDues)}
+                                    </h3>
+                                </div>
+                                <div className="p-2.5 rounded-xl bg-indigo-50 text-indigo-600 group-hover:scale-105 transition-transform">
+                                    <AlertCircle className="w-5 h-5" />
+                                </div>
+                            </div>
+                            <p className="text-xs text-slate-500 font-medium">
+                                TDS: {formatINR(s.tds)} · {s.agreementsCount || 0} Agreements
+                            </p>
+                        </div>
                     </div>
-                    <div className="text-2xl font-black text-slate-900 tabular-nums">{formatINR(s.pendingDues)}</div>
-                    <p className="text-[11px] font-medium text-slate-500 mt-1 truncate">
-                        TDS: {formatINR(s.tds)} · {s.agreementsCount || 0} Agmt
-                    </p>
-                </div>
-            </div>
+                );
+            })()}
 
             {/* ===================================================================== */}
             {/* SECTION 01: MONTHLY FINANCIALS & EXPENSE ANALYSIS                     */}
