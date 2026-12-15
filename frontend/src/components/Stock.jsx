@@ -238,11 +238,19 @@ const TechnicalStockDashboard = ({ theme: t }) => {
             {/* --- SIDEBAR --- */}
             <div className="w-72 bg-slate-50 border-r border-slate-200 flex flex-col shrink-0">
                 <div className="p-5 border-b border-slate-200 bg-white">
-                    <div className="flex items-center gap-2 mb-4">
-                        <div className={`h-8 w-8 rounded-lg ${t.primary} flex items-center justify-center text-white shadow-md`}>
-                            <LayoutGrid size={16} />
+                    <div className="flex items-center justify-between gap-2 mb-4">
+                        <div className="flex items-center gap-2">
+                            <div className={`h-8 w-8 rounded-lg ${t.primary} flex items-center justify-center text-white shadow-md`}>
+                                <LayoutGrid size={16} />
+                            </div>
+                            <span className="text-sm font-black uppercase tracking-wider text-slate-900">Model Catalog</span>
                         </div>
-                        <span className="text-sm font-black uppercase tracking-wider text-slate-900">Model Catalog</span>
+                        <span
+                            title="Total available stock across all models"
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-black tabular-nums ${t.light} ${t.text}`}
+                        >
+                            {models.reduce((sum, m) => sum + (Number(m.stockCount) || 0), 0)} Left
+                        </span>
                     </div>
 
                     {isAddingModel ? (
