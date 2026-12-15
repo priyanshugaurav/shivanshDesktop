@@ -1906,9 +1906,14 @@ const Sales = ({ theme }) => {
     }
 
     result.sort((a, b) => {
-      const timeA = a.challanDate ? new Date(a.challanDate).getTime() : 0;
-      const timeB = b.challanDate ? new Date(b.challanDate).getTime() : 0;
+      const hasChallanA = Boolean(a.challanDate);
+      const hasChallanB = Boolean(b.challanDate);
+      if (hasChallanA !== hasChallanB) return hasChallanA ? 1 : -1;
+
+      const timeA = hasChallanA ? new Date(a.challanDate).getTime() : 0;
+      const timeB = hasChallanB ? new Date(b.challanDate).getTime() : 0;
       if (timeB !== timeA) return timeB - timeA;
+
       const createA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
       const createB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
       return createB - createA;
