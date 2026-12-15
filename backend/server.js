@@ -1896,270 +1896,349 @@ app.get('/api/inventory', verifyToken, async (req, res) => {
   }
 });
 
-// 8. Sales Analytics Aggregator
+// 8. Sales Analytics Aggregator (Full Financial, Challan, Agreement, Expense & Stock Analysis)
 app.get('/api/analytics/sales', verifyToken, async (req, res) => {
   try {
     const { range, month, year } = req.query;
     let challanQuery = {};
-    const now = new Date();
-    
-    if (range) {
-        if (range === 'This Month') {
-            const start = new Date(now.getFullYear(), now.getMonth(), 1);
-            const end = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
-            challanQuery['details.challanDate'] = { $gte: start, $lte: end };
-        } else if (range === 'Last Month') {
-            const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-            const end = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59);
-            challanQuery['details.challanDate'] = { $gte: start, $lte: end };
-        } else if (range === 'Custom Month' && month && year) {
-            const monthIdx = new Date(`${month} 1, 2000`).getMonth();
-            const start = new Date(year, monthIdx, 1);
-            const end = new Date(year, monthIdx + 1, 0, 23, 59, 59);
-            challanQuery['details.challanDate'] = { $gte: start, $lte: end };
-        } else if (range === 'All Time') {
-            challanQuery = {}; 
-        }
-    } else {
-        const start = new Date(now.getFullYear(), now.getMonth(), 1);
-        const end = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
-        challanQuery['details.challanDate'] = { $gte: start, $lte: end };
-    }
-
-    const challans = await Challan.find(challanQuery);
-    const customerIds = challans.map(c => c.customer);
-
-    // Map each customer to their challan date for accurate historical rendering
-    const challanDateMap = {};
-    challans.forEach(c => {
-       if (c.customer && c.details?.challanDate) {
-          challanDateMap[c.customer.toString()] = new Date(c.details.challanDate);
-       }
-    });
-
-    // If 'All Time', fetch all agreements. Otherwise filter strictly by Challans
-    const agreementQuery = (range === 'All Time' || (Object.keys(challanQuery).length === 0 && !challanQuery['details.challanDate'])) 
-        ? {} 
-        : { customerId: { $in: customerIds } };
-        
-    const agreements = await Agreement.find(agreementQuery).sort({ createdAt: 1 });
-
     let expenseQuery = {};
+    const now = new Date();
     const monthsFull = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     const shortToFull = { "Jan": "January", "Feb": "February", "Mar": "March", "Apr": "April", "May": "May", "Jun": "June", "Jul": "July", "Aug": "August", "Sep": "September", "Oct": "October", "Nov": "November", "Dec": "December" };
-    
-    if (range) {
-        if (range === 'This Month') {
-            expenseQuery.month = monthsFull[now.getMonth()];
-            expenseQuery.year = now.getFullYear();
-        } else if (range === 'Last Month') {
-            const lastMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-            expenseQuery.month = monthsFull[lastMonthDate.getMonth()];
-            expenseQuery.year = lastMonthDate.getFullYear();
-        } else if (range === 'Custom Month' && month && year) {
-            expenseQuery.month = shortToFull[month] || month;
-            expenseQuery.year = Number(year);
-        } else if (range === 'All Time') {
-            expenseQuery = {}; 
-        }
-    } else {
-        expenseQuery.month = monthsFull[now.getMonth()];
-        expenseQuery.year = now.getFullYear();
-    }
-    const expenses = await Expense.find(expenseQuery);
-    const totalExpenses = expenses.reduce((acc, curr) => acc + (curr.amount || 0), 0);
-    
-    // KPI Aggregation
-    const stats = agreements.reduce((acc, curr) => {
-      const profit = parseFloat(curr.dse.finalNetProfit) || 0;
-      acc.netProfit += profit;
-      if (curr.agreementType === 'TYPE2') {
-          acc.evNetProfit += profit;
-      } else {
-          acc.bajajNetProfit += profit;
-      }
-      acc.tds += parseFloat(curr.dse.tds) || 0;
-      acc.pendingDues += parseFloat(curr.payment.netDues) || 0;
-      acc.dseComm += parseFloat(curr.dse.dseCommission) || 0;
-      return acc;
-    }, { netProfit: 0, evNetProfit: 0, bajajNetProfit: 0, tds: 0, pendingDues: 0, dseComm: 0 });
+    const monthNameToNum = {};
+    monthsFull.forEach((m, idx) => { monthNameToNum[m.toLowerCase()] = idx + 1; });
 
-    // Monthly Trends (Last 12 months)
-    const monthlyMap = {};
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    
-    const formatter = new Intl.NumberFormat('en-IN', {
-        maximumFractionDigits: 0
+    const activeRange = range || 'All Time';
+
+    if (activeRange === 'This Month') {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      const end = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+      challanQuery['details.challanDate'] = { $gte: start, $lte: end };
+      expenseQuery.month = monthsFull[now.getMonth()];
+      expenseQuery.year = now.getFullYear();
+    } else if (activeRange === 'Last Month') {
+      const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const end = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
+      challanQuery['details.challanDate'] = { $gte: start, $lte: end };
+      expenseQuery.month = monthsFull[start.getMonth()];
+      expenseQuery.year = start.getFullYear();
+    } else if (activeRange === 'Custom Month' && month && year) {
+      const monthIdx = new Date(`${month} 1, 2000`).getMonth();
+      const start = new Date(Number(year), monthIdx, 1);
+      const end = new Date(Number(year), monthIdx + 1, 0, 23, 59, 59, 999);
+      challanQuery['details.challanDate'] = { $gte: start, $lte: end };
+      expenseQuery.month = shortToFull[month] || month;
+      expenseQuery.year = Number(year);
+    }
+
+    const isAllTime = activeRange === 'All Time';
+
+    const [challans, expenses, allCustomers, allAgreementsCount, allChallansCount, availableStockResults, soldStockCount] = await Promise.all([
+      Challan.find(challanQuery).populate('customer', 'personal address generatedId').lean(),
+      Expense.find(expenseQuery).lean(),
+      Customer.find({}, 'pipeline').lean(),
+      Agreement.countDocuments(),
+      Challan.countDocuments(),
+      VehicleStock.aggregate([
+        { $match: { status: 'Available' } },
+        { $lookup: { from: 'vehiclemodels', localField: 'modelId', foreignField: '_id', as: 'model' } },
+        { $unwind: '$model' },
+        { $group: { _id: '$model.name', count: { $sum: 1 } } }
+      ]),
+      VehicleStock.countDocuments({ status: 'Sold' }),
+    ]);
+
+    const customerIds = challans.map(c => c.customer?._id || c.customer).filter(Boolean);
+    const challanMapByCust = {};
+    challans.forEach(c => {
+      const cid = (c.customer?._id || c.customer)?.toString();
+      if (cid) {
+        challanMapByCust[cid] = {
+          challanNo: c.details?.challanNo,
+          challanDate: c.details?.challanDate ? new Date(c.details.challanDate) : new Date(c.createdAt),
+          make: c.details?.make || '',
+          model: c.details?.model || '',
+          variant: c.details?.variant || '',
+          dto: c.details?.dto || 'PATNA',
+        };
+      }
     });
 
-    agreements.forEach(agg => {
-      const date = challanDateMap[agg.customerId?.toString()] || new Date(agg.createdAt);
-      const monthLabel = months[date.getMonth()];
-      if (!monthlyMap[monthLabel]) {
-        monthlyMap[monthLabel] = { name: monthLabel, revenue: 0, expenses: 0, profit: 0 };
+    const agreementQuery = isAllTime ? {} : { customerId: { $in: customerIds } };
+    const agreements = await Agreement.find(agreementQuery)
+      .populate('customerId', 'personal address generatedId')
+      .sort({ createdAt: 1 })
+      .lean();
+
+    const totalExpenses = expenses.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
+
+    // Expense breakdown by category
+    const expCatMap = {};
+    expenses.forEach(exp => {
+      const cat = exp.category || 'Others';
+      if (!expCatMap[cat]) expCatMap[cat] = { name: cat, amount: 0, count: 0 };
+      expCatMap[cat].amount += Number(exp.amount) || 0;
+      expCatMap[cat].count += 1;
+    });
+    const expenseByCategory = Object.values(expCatMap).sort((a, b) => b.amount - a.amount);
+
+    // Financial KPI aggregation
+    const stats = agreements.reduce((acc, curr) => {
+      const profit = parseFloat(curr.dse?.finalNetProfit) || 0;
+      const onRoad = parseFloat(curr.model?.onRoadPrice) || 0;
+      const loanAmt = parseFloat(curr.loan?.amount) || 0;
+      const paidAmt = parseFloat(curr.payment?.paidAmount) || 0;
+      const duesAmt = parseFloat(curr.payment?.netDues) || 0;
+      const tdsAmt = parseFloat(curr.dse?.tds) || 0;
+      const dseComm = parseFloat(curr.dse?.dseCommission) || 0;
+
+      acc.netProfit += profit;
+      acc.totalRevenue += onRoad;
+      acc.totalLoan += loanAmt;
+      acc.totalPaid += paidAmt;
+      acc.pendingDues += duesAmt;
+      acc.tds += tdsAmt;
+      acc.dseComm += dseComm;
+
+      if (curr.agreementType === 'TYPE2') {
+        acc.evNetProfit += profit;
+        acc.evRevenue += onRoad;
+        acc.evUnits += 1;
+      } else {
+        acc.bajajNetProfit += profit;
+        acc.bajajRevenue += onRoad;
+        acc.bajajUnits += 1;
       }
-      monthlyMap[monthLabel].revenue += (parseFloat(agg.model.onRoadPrice) || 0); 
-      monthlyMap[monthLabel].profit += (parseFloat(agg.dse.finalNetProfit) || 0);
+      return acc;
+    }, {
+      netProfit: 0, evNetProfit: 0, bajajNetProfit: 0,
+      evRevenue: 0, bajajRevenue: 0, evUnits: 0, bajajUnits: 0,
+      totalRevenue: 0, totalLoan: 0, totalPaid: 0,
+      tds: 0, pendingDues: 0, dseComm: 0
+    });
+
+    const netAfterExpense = stats.netProfit - totalExpenses;
+
+    // Chronological Monthly Financials (Profit, Revenue, Expenses, Units)
+    const monthlyMap = {};
+    const ensureMonth = (ym, label) => {
+      if (!monthlyMap[ym]) {
+        monthlyMap[ym] = { monthKey: ym, name: label, revenue: 0, expenses: 0, profit: 0, units: 0, evProfit: 0, bajajProfit: 0 };
+      }
+    };
+
+    agreements.forEach(agg => {
+      const cid = (agg.customerId?._id || agg.customerId)?.toString();
+      const ch = cid ? challanMapByCust[cid] : null;
+      const dt = ch?.challanDate || new Date(agg.createdAt);
+      if (isNaN(dt.getTime())) return;
+      const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+      const label = dt.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
+      ensureMonth(ym, label);
+
+      const rev = parseFloat(agg.model?.onRoadPrice) || 0;
+      const prof = parseFloat(agg.dse?.finalNetProfit) || 0;
+      monthlyMap[ym].revenue += rev;
+      monthlyMap[ym].profit += prof;
+      monthlyMap[ym].units += 1;
+      if (agg.agreementType === 'TYPE2') monthlyMap[ym].evProfit += prof;
+      else monthlyMap[ym].bajajProfit += prof;
     });
 
     expenses.forEach(exp => {
-      if (exp.month) {
-        const monthLabel = exp.month.substring(0, 3);
-        if (!monthlyMap[monthLabel]) {
-          monthlyMap[monthLabel] = { name: monthLabel, revenue: 0, expenses: 0, profit: 0 };
-        }
-        monthlyMap[monthLabel].expenses += (parseFloat(exp.amount) || 0);
-      }
+      const mNum = monthNameToNum[String(exp.month || '').trim().toLowerCase()];
+      const yNum = Number(exp.year);
+      if (!mNum || !yNum) return;
+      const ym = `${yNum}-${String(mNum).padStart(2, '0')}`;
+      const dt = new Date(yNum, mNum - 1, 1);
+      const label = dt.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
+      ensureMonth(ym, label);
+      monthlyMap[ym].expenses += Number(exp.amount) || 0;
     });
 
-    const financialMixedData = Object.values(monthlyMap).sort((a, b) => months.indexOf(a.name) - months.indexOf(b.name));
+    const financialMixedData = Object.values(monthlyMap).sort((a, b) => a.monthKey.localeCompare(b.monthKey));
 
-    // Model Distribution
+    // Model Breakdown (Units, Revenue, Profit)
     const modelMap = {};
     agreements.forEach(agg => {
-      const name = agg.model.name || 'Unknown';
-      modelMap[name] = (modelMap[name] || 0) + 1;
+      const name = String(agg.model?.name || 'Unknown').trim().toUpperCase();
+      if (!modelMap[name]) modelMap[name] = { name, value: 0, revenue: 0, profit: 0 };
+      modelMap[name].value += 1;
+      modelMap[name].revenue += parseFloat(agg.model?.onRoadPrice) || 0;
+      modelMap[name].profit += parseFloat(agg.dse?.finalNetProfit) || 0;
+    });
+    const modelDistribution = Object.values(modelMap).sort((a, b) => b.value - a.value);
+
+    // Financier Breakdown (Units, Loan, Profit)
+    const financierMap = {};
+    agreements.forEach(agg => {
+      const fin = normalizeFinancierName(agg.loan?.bankName);
+      if (!financierMap[fin]) financierMap[fin] = { name: fin, units: 0, loan: 0, profit: 0 };
+      financierMap[fin].units += 1;
+      financierMap[fin].loan += parseFloat(agg.loan?.amount) || 0;
+      financierMap[fin].profit += parseFloat(agg.dse?.finalNetProfit) || 0;
+    });
+    const financierBreakdown = Object.values(financierMap).sort((a, b) => b.units - a.units);
+
+    // Challan Make, Variant & DTO breakdown
+    const dtoMap = {};
+    const variantMap = {};
+    challans.forEach(c => {
+      const dtoRaw = String(c.details?.dto || 'PATNA').trim().toUpperCase();
+      const dto = dtoRaw.length <= 1 ? 'OTHER' : dtoRaw;
+      dtoMap[dto] = (dtoMap[dto] || 0) + 1;
+
+      const v = normalizeVariantLabel(c.details?.variant);
+      variantMap[v] = (variantMap[v] || 0) + 1;
     });
 
-    const modelDistribution = Object.entries(modelMap).map(([name, value]) => ({
-      name,
-      value
-    }));
-
-    // Recent Sales Log
-    const recentSales = agreements.slice(-5).reverse().map(agg => ({
-        id: agg.agreementId || agg._id.toString().slice(-6),
-        customer: 'Customer',
-        model: agg.model.name,
-        date: (challanDateMap[agg.customerId?.toString()] || new Date(agg.createdAt)).toLocaleDateString(),
-        amount: `₹ ${formatter.format(parseFloat(agg.model.onRoadPrice) || 0)}`,
-        status: parseFloat(agg.payment.netDues) <= 0 ? 'Paid' : 'Pending'
-    }));
+    // Recent Sales Transactions (with real Customer names & Challan dates)
+    const recentSales = [...agreements]
+      .sort((a, b) => {
+        const ca = (a.customerId?._id || a.customerId)?.toString();
+        const cb = (b.customerId?._id || b.customerId)?.toString();
+        const da = (ca && challanMapByCust[ca]?.challanDate) || new Date(a.createdAt);
+        const db = (cb && challanMapByCust[cb]?.challanDate) || new Date(b.createdAt);
+        return db.getTime() - da.getTime();
+      })
+      .slice(0, 12)
+      .map(agg => {
+        const cid = (agg.customerId?._id || agg.customerId)?.toString();
+        const ch = cid ? challanMapByCust[cid] : null;
+        const p = agg.customerId?.personal;
+        const customerName = p ? `${p.firstName || ''} ${p.lastName || ''}`.trim() : 'Customer';
+        const onRoad = parseFloat(agg.model?.onRoadPrice) || 0;
+        const profit = parseFloat(agg.dse?.finalNetProfit) || 0;
+        const dues = parseFloat(agg.payment?.netDues) || 0;
+        return {
+          id: agg.agreementId || agg._id.toString().slice(-6).toUpperCase(),
+          customer: customerName,
+          model: agg.model?.name || ch?.model || '-',
+          financier: normalizeFinancierName(agg.loan?.bankName),
+          date: (ch?.challanDate || new Date(agg.createdAt)).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' }),
+          rawAmount: onRoad,
+          rawProfit: profit,
+          rawDues: dues,
+          status: dues <= 0 ? 'Paid' : 'Pending',
+        };
+      });
 
     // DSE Performance
     const dseMap = {};
     agreements.forEach(agg => {
-        const name = agg.dse.name || 'Unassigned';
-        if (!dseMap[name]) dseMap[name] = { name, leads: 0, closed: 0, revenue: 0 };
-        dseMap[name].closed += 1;
-        dseMap[name].revenue += parseFloat(agg.model.onRoadPrice) || 0;
+      const name = String(agg.dse?.name || '').trim().toUpperCase() || 'SHOWROOM / DIRECT';
+      if (!dseMap[name]) dseMap[name] = { name, closed: 0, revenue: 0, profit: 0 };
+      dseMap[name].closed += 1;
+      dseMap[name].revenue += parseFloat(agg.model?.onRoadPrice) || 0;
+      dseMap[name].profit += parseFloat(agg.dse?.finalNetProfit) || 0;
     });
-    const dsePerformance = Object.values(dseMap).map(d => ({
-        ...d,
-        revenue: `₹ ${formatter.format(d.revenue || 0)}`
-    }));
+    const dsePerformance = Object.values(dseMap).sort((a, b) => b.closed - a.closed);
 
-    // --- 0. Enhanced Floor Activity (Leads, Bookings, Sales combined) ---
-    const [recentLeads, recentBookings, recentAgreements] = await Promise.all([
-      Customer.find().sort({ createdAt: -1 }).limit(5),
-      Challan.find().sort({ createdAt: -1 }).limit(5).populate('customer'),
-      Agreement.find().sort({ createdAt: -1 }).limit(5).populate('customerId')
+    // Broker Leaderboard
+    const brokerStats = {};
+    agreements.forEach(agg => {
+      const raw = String(agg.broker?.name || '').trim().toUpperCase();
+      const name = (!raw || raw === 'NA' || raw === 'N/A') ? 'DIRECT' : raw;
+      brokerStats[name] = (brokerStats[name] || 0) + 1;
+    });
+    const brokerData = Object.entries(brokerStats)
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+
+    // Pipeline Funnel
+    const pendingChallan = allCustomers.filter(c => !c.pipeline?.challan).length;
+    const pendingAgreement = allCustomers.filter(c => c.pipeline?.challan && !c.pipeline?.agreement).length;
+    const completedPipeline = allCustomers.filter(c => c.pipeline?.agreement).length;
+
+    const funnelData = [
+      { name: 'Customers', value: allCustomers.length },
+      { name: 'Challans', value: allChallansCount },
+      { name: 'Agreements', value: allAgreementsCount },
+    ];
+
+    // Live Available Stock
+    const availablePerModel = availableStockResults
+      .filter(r => r._id && r._id.toUpperCase() !== 'BAJAJ')
+      .map(r => ({ name: r._id, count: r.count }))
+      .sort((a, b) => b.count - a.count);
+    const totalAvailable = availablePerModel.reduce((acc, curr) => acc + curr.count, 0);
+
+    // Recent Floor Activity
+    const [recentLeads, recentBookings, recentAgreements, recentExps] = await Promise.all([
+      Customer.find().sort({ createdAt: -1 }).limit(4).lean(),
+      Challan.find().sort({ createdAt: -1 }).limit(4).populate('customer').lean(),
+      Agreement.find().sort({ createdAt: -1 }).limit(4).populate('customerId').lean(),
+      Expense.find().sort({ createdAt: -1 }).limit(4).lean(),
     ]);
 
-    const activityFeed = [
+    const recentActivity = [
       ...recentLeads.map(l => ({
-        text: `Customer Created: ${l.personal.firstName} ${l.personal.lastName}`,
+        text: `Customer: ${l.personal?.firstName || ''} ${l.personal?.lastName || ''}`.trim(),
         time: l.createdAt,
         type: 'info'
       })),
       ...recentBookings.map(b => ({
-        text: `Challan Updated: ${b.customer?.personal.firstName || 'Customer'} ${b.customer?.personal.lastName || ''}`,
+        text: `Challan #${b.details?.challanNo || ''}: ${b.customer?.personal?.firstName || 'Customer'} (${b.details?.model || ''})`,
         time: b.createdAt,
         type: 'warning'
       })),
       ...recentAgreements.map(a => ({
-        text: `Agreement Created: ${a.customerId?.personal.firstName || 'Customer'} ${a.customerId?.personal.lastName || ''}`,
+        text: `Agreement #${a.agreementId || ''}: ${a.customerId?.personal?.firstName || 'Customer'} (${a.model?.name || ''})`,
         time: a.createdAt,
         type: 'success'
+      })),
+      ...recentExps.map(e => ({
+        text: `Expense (${e.category}): ₹${Number(e.amount || 0).toLocaleString('en-IN')}`,
+        time: e.createdAt,
+        type: 'expense'
       }))
-    ].sort((a, b) => b.time - a.time).slice(0, 10).map(act => ({
-      ...act,
-      time: new Date(act.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    }));
-
-    const recentActivity = activityFeed;
-
-    // --- 1. Conversion Funnel (Leads -> Bookings -> Deliveries) ---
-    const [leadsCount, bookingsCount, deliveriesCount] = await Promise.all([
-      Customer.countDocuments(),
-      Challan.countDocuments(),
-      Agreement.countDocuments()
-    ]);
-
-    const funnelData = [
-      { name: 'Total Customer', value: leadsCount, fill: '#cbd5e1' },
-      { name: 'Challan', value: bookingsCount, fill: '#94a3b8' },
-      { name: 'Agreement', value: deliveriesCount, fill: 'THEME_COLOR' }
-    ];
-
-    // --- 2. Broker Leaderboard (New: Matches Heatmap replacement) ---
-    const brokerStats = await Agreement.aggregate([
-      { $group: { _id: "$broker.name", count: { $sum: 1 } } },
-      { $sort: { count: -1 } },
-      { $limit: 7 }
-    ]);
-    const brokerData = brokerStats.map(b => ({
-      name: b._id || 'Direct',
-      count: b.count
-    }));
-
-    // --- 3. Available Stock Inventory Breakdown ---
-    const availableStockResults = await VehicleStock.aggregate([
-      { $match: { status: 'Available' } },
-      {
-        $lookup: {
-          from: 'vehiclemodels', // Check the collection name in your DB
-          localField: 'modelId',
-          foreignField: '_id',
-          as: 'model'
-        }
-      },
-      { $unwind: '$model' },
-      { $group: { _id: '$model.name', count: { $sum: 1 } } }
-    ]);
-    const availablePerModel = availableStockResults
-      .filter(r => r._id && r._id.toUpperCase() !== 'BAJAJ')
-      .map(r => ({
-        name: r._id,
-        count: r.count
+    ]
+      .sort((a, b) => new Date(b.time) - new Date(a.time))
+      .slice(0, 10)
+      .map(act => ({
+        ...act,
+        time: new Date(act.time).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
       }));
 
-    const totalAvailable = availablePerModel.reduce((acc, curr) => acc + curr.count, 0);
-
-    // --- 4. Payment Dues (Radar: Paid vs Dues) ---
-    const paymentStats = agreements.reduce((acc, curr) => {
-        acc.paid += (parseFloat(curr.payment.paidAmount) || 0);
-        acc.dues += (parseFloat(curr.payment.netDues) || 0);
-        return acc;
-    }, { paid: 0, dues: 0 });
-
-    const totalContractValue = paymentStats.paid + paymentStats.dues;
-    const duesRadar = [
-        { subject: 'Paid', A: totalContractValue > 0 ? (paymentStats.paid / totalContractValue) * 100 : 0, fullMark: 100 },
-        { subject: 'Dues', A: totalContractValue > 0 ? (paymentStats.dues / totalContractValue) * 100 : 0, fullMark: 100 },
-        { subject: 'Finance', A: 85, fullMark: 100 }, // Estimate
-        { subject: 'Margin', A: 75, fullMark: 100 }, // Estimate
-    ];
-
     res.json({
-      kpis: [
-        { id: 'net_profit', label: 'Net Profit', value: `₹ ${formatter.format(stats.netProfit)}`, raw: stats.netProfit },
-        { id: 'ev_net_profit', label: 'EV Net Profit', value: `₹ ${formatter.format(stats.evNetProfit)}`, raw: stats.evNetProfit },
-        { id: 'bajaj_net_profit', label: 'Bajaj Net Profit', value: `₹ ${formatter.format(stats.bajajNetProfit)}`, raw: stats.bajajNetProfit },
-        { id: 'dse_comm', label: 'DSE Payouts', value: `₹ ${formatter.format(stats.dseComm)}`, raw: stats.dseComm }, 
-        { id: 'total_expenses', label: 'Total Expenses', value: `₹ ${formatter.format(totalExpenses)}`, raw: totalExpenses },
-        { id: 'dues_pending', label: 'Pending Dues', value: `₹ ${formatter.format(stats.pendingDues)}`, raw: stats.pendingDues }
-      ],
+      summary: {
+        netProfit: stats.netProfit,
+        evNetProfit: stats.evNetProfit,
+        bajajNetProfit: stats.bajajNetProfit,
+        evRevenue: stats.evRevenue,
+        bajajRevenue: stats.bajajRevenue,
+        evUnits: stats.evUnits,
+        bajajUnits: stats.bajajUnits,
+        totalRevenue: stats.totalRevenue,
+        totalLoan: stats.totalLoan,
+        totalPaid: stats.totalPaid,
+        pendingDues: stats.pendingDues,
+        tds: stats.tds,
+        dseComm: stats.dseComm,
+        totalExpenses,
+        expenseCount: expenses.length,
+        netAfterExpense,
+        agreementsCount: agreements.length,
+        challansCount: challans.length,
+        pendingChallan,
+        pendingAgreement,
+        completedPipeline,
+      },
       financialMixedData,
+      expenseByCategory,
+      financierBreakdown,
       modelDistribution,
+      dtoBreakdown: Object.entries(dtoMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+      variantBreakdown: Object.entries(variantMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
       recentSales,
       dsePerformance,
       recentActivity,
       funnelData,
       brokerData,
-      duesRadar,
       availablePerModel,
-      totalAvailable
+      totalAvailable,
+      totalSoldStock: soldStockCount,
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
