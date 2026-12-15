@@ -4,7 +4,7 @@ import {
     LayoutGrid, Plus, Search, Battery, Zap, Hash, 
     Settings, DollarSign, Package, CheckCircle2, 
     X, FileText, Filter, Tag, Palette, LogOut,
-    Pencil, Trash2, AlertCircle, Download
+    Pencil, Trash2, AlertCircle, Download, RefreshCw
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
@@ -15,6 +15,7 @@ const TechnicalStockDashboard = ({ theme: t }) => {
     // --- STATE ---
     const [viewMode, setViewMode] = useState('dashboard'); // 'dashboard' | 'add_stock'
     const [models, setModels] = useState([]);
+    const [modelsLoading, setModelsLoading] = useState(true);
     const [selectedModel, setSelectedModel] = useState(null);
     const [stocks, setStocks] = useState([]);
     const [loading, setLoading] = useState(false);
@@ -64,6 +65,7 @@ const TechnicalStockDashboard = ({ theme: t }) => {
 
     // 1. Fetch Models (Sidebar)
     const fetchModels = async () => {
+        setModelsLoading(true);
         try {
             // FIXED: Added getAuthHeader()
             const res = await axios.get(`${API_URL}/models`, getAuthHeader());
@@ -74,6 +76,8 @@ const TechnicalStockDashboard = ({ theme: t }) => {
             }
         } catch (err) { 
             console.error("Error fetching models", err); 
+        } finally {
+            setModelsLoading(false);
         }
     };
 
@@ -249,7 +253,7 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                             title="Total available stock across all models"
                             className={`px-2.5 py-1 rounded-full text-[11px] font-black tabular-nums ${t.light} ${t.text}`}
                         >
-                            {models.reduce((sum, m) => sum + (Number(m.stockCount) || 0), 0)} Left
+                            {modelsLoading ? '...' : `${models.reduce((sum, m) => sum + (Number(m.stockCount) || 0), 0)} Left`}
                         </span>
                     </div>
 
@@ -293,7 +297,19 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                 </div>
 
                 <div className="flex-1 overflow-y-auto p-2 space-y-1">
-                    {models.map((model) => (
+                    {modelsLoading && models.length === 0 ? (
+                        <div className="space-y-2 p-2">
+                            {Array.from({ length: 6 }).map((_, idx) => (
+                                <div key={idx} className="h-14 rounded-xl bg-white border border-slate-100 px-4 py-3 flex items-center justify-between animate-pulse">
+                                    <div className="space-y-1.5">
+                                        <div className="h-3 w-24 bg-slate-200 rounded" />
+                                        <div className="h-2 w-16 bg-slate-100 rounded" />
+                                    </div>
+                                    <div className="h-5 w-7 bg-slate-200 rounded-full" />
+                                </div>
+                            ))}
+                        </div>
+                    ) : models.map((model) => (
                         <div key={model._id} className="relative group">
                             <button
                                 onClick={() => handleSelectModel(model)}
@@ -639,6 +655,26 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                     </div>
                 )}
 
+                {/* --- DASHBOARD VIEW (LOADING / NO MODEL) --- */}
+                {viewMode === 'dashboard' && !selectedModel && (
+                    <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
+                        {modelsLoading ? (
+                            <div className="flex flex-col items-center gap-3">
+                                <div className={`h-10 w-10 rounded-xl ${t.primary} flex items-center justify-center shadow-sm`}>
+                                    <RefreshCw className="w-5 h-5 text-white animate-spin" />
+                                </div>
+                                <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Loading Stock &amp; Models...</p>
+                            </div>
+                        ) : (
+                            <div className="flex flex-col items-center gap-2 text-slate-400">
+                                <Package size={36} className="opacity-40" />
+                                <p className="text-sm font-bold text-slate-500">Select a model from the catalog</p>
+                                <p className="text-xs text-slate-400">Choose a model on the left or add a new model to view stock.</p>
+                            </div>
+                        )}
+                    </div>
+                )}
+
                 {/* --- DASHBOARD VIEW (TABLE) --- */}
                 {viewMode === 'dashboard' && selectedModel && (
                     <div className="flex-1 flex flex-col overflow-hidden">
@@ -694,7 +730,16 @@ const TechnicalStockDashboard = ({ theme: t }) => {
 
                         {/* Stock Table */}
                         <div className="flex-1 overflow-y-auto p-6">
-                            {filteredStocks.length === 0 ? (
+                            {loading ? (
+                                <div className="h-64 flex flex-col items-center justify-center gap-3 border-2 border-dashed border-slate-100 rounded-2xl">
+                                    <div className={`h-9 w-9 rounded-xl ${t.primary} flex items-center justify-center shadow-sm`}>
+                                        <RefreshCw className="w-4 h-4 text-white animate-spin" />
+                                    </div>
+                                    <span className="text-xs font-bold text-slate-400 uppercase tracking-widest">
+                                        Loading {selectedModel.name} Stock...
+                                    </span>
+                                </div>
+                            ) : filteredStocks.length === 0 ? (
                                 <div className="h-64 flex flex-col items-center justify-center text-slate-400 border-2 border-dashed border-slate-200 rounded-2xl">
                                     <Package size={32} className="mb-2 opacity-50"/>
                                     <span className="text-xs font-bold uppercase">No Stock Found</span>
