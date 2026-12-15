@@ -1107,6 +1107,21 @@ app.get('/api/dashboard/home-overview', verifyToken, async (req, res) => {
     const monthlyTrendMap = {};
     const dailySalesMap = {};
 
+    // Always compute all-time monthly delivery trend so single-month filters still show the full multi-month graph
+    allChallans.forEach((c) => {
+      const makeRaw = String(c.details?.make || '').trim().toUpperCase();
+      const makeNorm = makeRaw.includes('BAJAJ') ? 'Bajaj' : makeRaw.includes('RAJHANS') ? 'Rajhans' : 'Other';
+      const d = new Date(c.details?.challanDate || c.createdAt);
+      if (!isNaN(d.getTime())) {
+        const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        const mLabel = d.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
+        if (!monthlyTrendMap[ym]) monthlyTrendMap[ym] = { monthKey: ym, label: mLabel, total: 0, rajhans: 0, bajaj: 0 };
+        monthlyTrendMap[ym].total += 1;
+        if (makeNorm === 'Rajhans') monthlyTrendMap[ym].rajhans += 1;
+        else if (makeNorm === 'Bajaj') monthlyTrendMap[ym].bajaj += 1;
+      }
+    });
+
     const sortedChallans = [...filteredChallans].sort((a, b) => {
       const da = new Date(a.details?.challanDate || a.createdAt).getTime();
       const db = new Date(b.details?.challanDate || b.createdAt).getTime();
@@ -1141,13 +1156,6 @@ app.get('/api/dashboard/home-overview', verifyToken, async (req, res) => {
 
       const d = new Date(c.details?.challanDate || c.createdAt);
       if (!isNaN(d.getTime())) {
-        const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-        const mLabel = d.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
-        if (!monthlyTrendMap[ym]) monthlyTrendMap[ym] = { monthKey: ym, label: mLabel, total: 0, rajhans: 0, bajaj: 0 };
-        monthlyTrendMap[ym].total += 1;
-        if (makeNorm === 'Rajhans') monthlyTrendMap[ym].rajhans += 1;
-        else if (makeNorm === 'Bajaj') monthlyTrendMap[ym].bajaj += 1;
-
         const ymd = getISTDateStr(d);
         const dLabel = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
         if (!dailySalesMap[ymd]) dailySalesMap[ymd] = { dateKey: ymd, label: dLabel, total: 0, rajhans: 0, bajaj: 0 };
@@ -2019,7 +2027,23 @@ app.get('/api/analytics/sales', verifyToken, async (req, res) => {
 
     const netAfterExpense = stats.netProfit - totalExpenses;
 
-    // Chronological Monthly Financials (Profit, Revenue, Expenses, Units)
+    // Chronological Monthly Financials (ALWAYS All-Time across months so single-month filters still show the full multi-month graph)
+    const [allChallansForTrend, allAgreementsForTrend, allExpensesForTrend] = isAllTime
+      ? [challans, agreements, expenses]
+      : await Promise.all([
+          Challan.find({}, 'customer details.challanDate createdAt').lean(),
+          Agreement.find({}, 'customerId agreementType model.onRoadPrice dse.finalNetProfit createdAt').lean(),
+          Expense.find({}, 'month year amount').lean(),
+        ]);
+
+    const allChallanDateByCust = {};
+    allChallansForTrend.forEach(c => {
+      const cid = (c.customer?._id || c.customer)?.toString();
+      if (cid) {
+        allChallanDateByCust[cid] = c.details?.challanDate ? new Date(c.details.challanDate) : new Date(c.createdAt);
+      }
+    });
+
     const monthlyMap = {};
     const ensureMonth = (ym, label) => {
       if (!monthlyMap[ym]) {
@@ -2027,10 +2051,9 @@ app.get('/api/analytics/sales', verifyToken, async (req, res) => {
       }
     };
 
-    agreements.forEach(agg => {
+    allAgreementsForTrend.forEach(agg => {
       const cid = (agg.customerId?._id || agg.customerId)?.toString();
-      const ch = cid ? challanMapByCust[cid] : null;
-      const dt = ch?.challanDate || new Date(agg.createdAt);
+      const dt = (cid && allChallanDateByCust[cid]) || new Date(agg.createdAt);
       if (isNaN(dt.getTime())) return;
       const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
       const label = dt.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
@@ -2045,7 +2068,7 @@ app.get('/api/analytics/sales', verifyToken, async (req, res) => {
       else monthlyMap[ym].bajajProfit += prof;
     });
 
-    expenses.forEach(exp => {
+    allExpensesForTrend.forEach(exp => {
       const mNum = monthNameToNum[String(exp.month || '').trim().toLowerCase()];
       const yNum = Number(exp.year);
       if (!mNum || !yNum) return;
