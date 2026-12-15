@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
     AlertCircle, Calendar, Clock, CreditCard, Download,
-    Landmark, Package, Receipt, RefreshCw, TrendingUp, Truck,
+    Package, Receipt, RefreshCw, Truck,
     Users, Wallet
 } from 'lucide-react';
 import {
@@ -274,81 +274,59 @@ const SalesAnalytics = ({ theme: t }) => {
             </div>
 
             {/* ===================================================================== */}
-            {/* COMPACT 6-CARD KPI ROW (STANDARD DASHBOARD SIZE)                      */}
+            {/* TOP 4-CARD KPI ROW (MATCHES HOMEPAGE SIZE)                            */}
             {/* ===================================================================== */}
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 {/* 1. Net Profit */}
                 <div className={`p-4 rounded-2xl bg-gradient-to-br ${themeMeta.gradient} text-white shadow-sm`}>
                     <div className="flex items-center justify-between mb-2">
                         <span className="text-[10px] font-bold uppercase tracking-wider text-white/80">Net Profit</span>
                         <Wallet className="w-4 h-4 text-white/80" />
                     </div>
-                    <div className="text-xl font-black tabular-nums" title={formatINR(s.netProfit)}>
+                    <div className="text-2xl font-black tabular-nums" title={formatINR(s.netProfit)}>
                         {formatINR(s.netProfit)}
                     </div>
-                    <p className="text-[10px] font-medium text-white/85 mt-1 truncate">
-                        EV {formatCompactINR(s.evNetProfit)} · Baj {formatCompactINR(s.bajajNetProfit)}
+                    <p className="text-[11px] font-semibold text-white/85 mt-1 truncate">
+                        EV {formatCompactINR(s.evNetProfit)} · Bajaj {formatCompactINR(s.bajajNetProfit)}
                     </p>
                 </div>
 
-                {/* 2. Total Expenses Card */}
+                {/* 2. Total Expenses */}
                 <div className="p-4 rounded-2xl bg-slate-900 text-white shadow-sm">
                     <div className="flex items-center justify-between mb-2">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total Expense</span>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Expense</span>
                         <Receipt className="w-4 h-4 text-rose-400" />
                     </div>
-                    <div className="text-xl font-black tabular-nums">{formatINR(s.totalExpenses)}</div>
-                    <p className="text-[10px] font-medium text-slate-400 mt-1 truncate">
+                    <div className="text-2xl font-black tabular-nums">{formatINR(s.totalExpenses)}</div>
+                    <p className="text-[11px] font-medium text-slate-400 mt-1 truncate">
                         Net: <span className={s.netAfterExpense >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>{formatINR(s.netAfterExpense)}</span>
                     </p>
                 </div>
 
-                {/* 3. Total Sales Value */}
+                {/* 3. Downpayment */}
                 <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-2xs">
                     <div className="flex items-center justify-between mb-2">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Sales Value</span>
-                        <TrendingUp className={`w-4 h-4 ${t.text}`} />
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Downpayment</span>
+                        <CreditCard className={`w-4 h-4 ${t.text}`} />
                     </div>
-                    <div className="text-xl font-black text-slate-900 tabular-nums" title={formatINR(s.totalRevenue)}>
-                        {formatCompactINR(s.totalRevenue)}
+                    <div className="text-2xl font-black text-slate-900 tabular-nums" title={formatINR(s.totalPaid)}>
+                        {formatINR(s.totalPaid)}
                     </div>
-                    <p className="text-[10px] font-medium text-slate-500 mt-1">
-                        {s.agreementsCount || 0} Agmt · {s.challansCount || 0} Chal
+                    <p className="text-[11px] font-medium text-slate-500 mt-1 truncate">
+                        Sales {formatCompactINR(s.totalRevenue)} · Loan {formatCompactINR(s.totalLoan)}
                     </p>
                 </div>
 
-                {/* 4. Loan Disbursed */}
+                {/* 4. Pending Dues */}
                 <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-2xs">
                     <div className="flex items-center justify-between mb-2">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Loan Amount</span>
-                        <Landmark className={`w-4 h-4 ${t.text}`} />
-                    </div>
-                    <div className="text-xl font-black text-slate-900 tabular-nums" title={formatINR(s.totalLoan)}>
-                        {formatCompactINR(s.totalLoan)}
-                    </div>
-                    <p className="text-[10px] font-medium text-slate-500 mt-1">Financed total</p>
-                </div>
-
-                {/* 5. Down Payments */}
-                <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-2xs">
-                    <div className="flex items-center justify-between mb-2">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Paid Upfront</span>
-                        <CreditCard className={`w-4 h-4 ${t.text}`} />
-                    </div>
-                    <div className="text-xl font-black text-slate-900 tabular-nums" title={formatINR(s.totalPaid)}>
-                        {formatCompactINR(s.totalPaid)}
-                    </div>
-                    <p className="text-[10px] font-medium text-slate-500 mt-1">Down payments</p>
-                </div>
-
-                {/* 6. Pending Dues */}
-                <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-2xs">
-                    <div className="flex items-center justify-between mb-2">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Pending Dues</span>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Dues</span>
                         <AlertCircle className="w-4 h-4 text-amber-500" />
                     </div>
-                    <div className="text-xl font-black text-slate-900 tabular-nums">{formatINR(s.pendingDues)}</div>
-                    <p className="text-[10px] font-medium text-slate-500 mt-1">TDS: {formatINR(s.tds)}</p>
+                    <div className="text-2xl font-black text-slate-900 tabular-nums">{formatINR(s.pendingDues)}</div>
+                    <p className="text-[11px] font-medium text-slate-500 mt-1 truncate">
+                        TDS: {formatINR(s.tds)} · {s.agreementsCount || 0} Agmt
+                    </p>
                 </div>
             </div>
 
@@ -365,18 +343,18 @@ const SalesAnalytics = ({ theme: t }) => {
 
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                     {/* Monthly Chart (7 cols) - Always All-Time across months */}
-                    <div className="lg:col-span-7 bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs flex flex-col justify-between">
+                    <div className="lg:col-span-7 bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs flex flex-col justify-between">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
                             <div>
                                 <div className="flex items-center gap-2">
-                                    <h3 className="text-sm font-extrabold text-slate-900">
+                                    <h3 className="text-base font-extrabold text-slate-900">
                                         {chartMode === 'profit_expense' ? 'Monthly Profit vs Expenses' : 'Monthly Sales Value vs Units'}
                                     </h3>
                                     <span className="px-2 py-0.5 rounded-full bg-slate-100 text-[10px] font-bold text-slate-500">
                                         All-Time Trend
                                     </span>
                                 </div>
-                                <p className="text-[11px] text-slate-400 font-medium">Full multi-month trajectory</p>
+                                <p className="text-xs text-slate-400 font-medium">Full multi-month trajectory</p>
                             </div>
                             <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl self-start">
                                 <button
@@ -398,7 +376,7 @@ const SalesAnalytics = ({ theme: t }) => {
                             </div>
                         </div>
 
-                        <div className="h-56 w-full">
+                        <div className="h-64 w-full">
                             {monthlyData.length > 0 ? (
                                 <ResponsiveContainer width="100%" height="100%">
                                     <ComposedChart data={monthlyData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
@@ -408,13 +386,13 @@ const SalesAnalytics = ({ theme: t }) => {
                                             interval={0}
                                             axisLine={false}
                                             tickLine={false}
-                                            tick={{ fill: '#64748b', fontSize: 10, fontWeight: 700 }}
+                                            tick={{ fill: '#64748b', fontSize: 11, fontWeight: 700 }}
                                         />
                                         <YAxis
                                             yAxisId="left"
                                             axisLine={false}
                                             tickLine={false}
-                                            tick={{ fill: '#94a3b8', fontSize: 10, fontWeight: 600 }}
+                                            tick={{ fill: '#94a3b8', fontSize: 11, fontWeight: 600 }}
                                             tickFormatter={formatAxisINR}
                                         />
                                         {chartMode === 'revenue_units' && (
@@ -424,7 +402,7 @@ const SalesAnalytics = ({ theme: t }) => {
                                                 allowDecimals={false}
                                                 axisLine={false}
                                                 tickLine={false}
-                                                tick={{ fill: '#64748b', fontSize: 10, fontWeight: 700 }}
+                                                tick={{ fill: '#64748b', fontSize: 11, fontWeight: 700 }}
                                             />
                                         )}
                                         <Tooltip content={<FinancialTooltip />} cursor={{ fill: 'rgba(15, 23, 42, 0.04)' }} />
@@ -466,14 +444,14 @@ const SalesAnalytics = ({ theme: t }) => {
                     </div>
 
                     {/* Expense Breakdown by Category (5 cols) */}
-                    <div className="lg:col-span-5 bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs flex flex-col justify-between">
+                    <div className="lg:col-span-5 bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs flex flex-col justify-between">
                         <div>
-                            <div className="flex items-center justify-between mb-3">
+                            <div className="flex items-center justify-between mb-4">
                                 <div>
-                                    <h3 className="text-sm font-extrabold text-slate-900">Expense Breakdown</h3>
-                                    <p className="text-[11px] text-slate-400 font-medium">{s.expenseCount || 0} entries in period</p>
+                                    <h3 className="text-base font-extrabold text-slate-900">Expense Breakdown</h3>
+                                    <p className="text-xs text-slate-400 font-medium">{s.expenseCount || 0} entries in period</p>
                                 </div>
-                                <span className="text-sm font-black text-slate-900 tabular-nums">{formatINR(s.totalExpenses)}</span>
+                                <span className="text-base font-black text-slate-900 tabular-nums">{formatINR(s.totalExpenses)}</span>
                             </div>
 
                             <div className="space-y-2.5 max-h-[225px] overflow-y-auto pr-1">
@@ -523,9 +501,9 @@ const SalesAnalytics = ({ theme: t }) => {
 
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                     {/* Financier Analysis (6 cols) */}
-                    <div className="lg:col-span-6 bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs">
-                        <div className="flex items-center justify-between mb-3">
-                            <h3 className="text-sm font-extrabold text-slate-900">Financier &amp; Cash Breakdown</h3>
+                    <div className="lg:col-span-6 bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs">
+                        <div className="flex items-center justify-between mb-4">
+                            <h3 className="text-base font-extrabold text-slate-900">Financier &amp; Cash Breakdown</h3>
                             <span className="text-xs font-bold text-slate-400">{s.agreementsCount || 0} Deals</span>
                         </div>
 
@@ -559,10 +537,10 @@ const SalesAnalytics = ({ theme: t }) => {
                     </div>
 
                     {/* Brand & Model Profitability (6 cols) */}
-                    <div className="lg:col-span-6 bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs">
-                        <div className="flex items-center justify-between mb-3">
-                            <h3 className="text-sm font-extrabold text-slate-900">Brand &amp; Model Performance</h3>
-                            <span className="text-[11px] font-bold text-slate-400">Profit / Sales</span>
+                    <div className="lg:col-span-6 bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs">
+                        <div className="flex items-center justify-between mb-4">
+                            <h3 className="text-base font-extrabold text-slate-900">Brand &amp; Model Performance</h3>
+                            <span className="text-xs font-bold text-slate-400">Profit / Sales</span>
                         </div>
 
                         <div className="grid grid-cols-2 gap-2.5 mb-4">
@@ -626,8 +604,8 @@ const SalesAnalytics = ({ theme: t }) => {
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                     {/* Left 5 cols */}
                     <div className="lg:col-span-5 space-y-4">
-                        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs space-y-3">
-                            <h3 className="text-sm font-extrabold text-slate-900">Pipeline &amp; Challan Split</h3>
+                        <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs space-y-4">
+                            <h3 className="text-base font-extrabold text-slate-900">Pipeline &amp; Challan Split</h3>
                             <div className="grid grid-cols-3 gap-2">
                                 {(analyticsData?.funnelData || []).map((f) => (
                                     <div key={f.name} className="p-2.5 rounded-xl bg-slate-50 text-center">
@@ -650,11 +628,11 @@ const SalesAnalytics = ({ theme: t }) => {
                             </div>
                         </div>
 
-                        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs">
-                            <div className="flex items-center justify-between mb-3">
+                        <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs">
+                            <div className="flex items-center justify-between mb-4">
                                 <div>
-                                    <h3 className="text-sm font-extrabold text-slate-900">Available Stock</h3>
-                                    <p className="text-[11px] text-slate-400 font-medium">
+                                    <h3 className="text-base font-extrabold text-slate-900">Available Stock</h3>
+                                    <p className="text-xs text-slate-400 font-medium">
                                         {analyticsData?.totalAvailable || 0} available · {analyticsData?.totalSoldStock || 0} sold
                                     </p>
                                 </div>
@@ -678,9 +656,9 @@ const SalesAnalytics = ({ theme: t }) => {
                     </div>
 
                     {/* Right 7 cols */}
-                    <div className="lg:col-span-7 bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs flex flex-col">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-                            <h3 className="text-sm font-extrabold text-slate-900">Agreements, Team &amp; Activity</h3>
+                    <div className="lg:col-span-7 bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs flex flex-col">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+                            <h3 className="text-base font-extrabold text-slate-900">Agreements, Team &amp; Activity</h3>
                             <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl self-start">
                                 {[
                                     { id: 'transactions', label: 'Agreements' },
