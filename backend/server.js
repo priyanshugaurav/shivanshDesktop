@@ -648,6 +648,745 @@ app.get('/api/dashboard/non-monetary-analytics', verifyToken, async (req, res) =
   }
 });
 
+// --- Secondary Connection for ShivanshApp (Enquiries, Followups, GPS Attendance) ---
+let cachedAppDbPromise = null;
+const connectAppDB = async () => {
+  const uri = (process.env.SHIVANSHAUTO_MONGO_URI || '').trim();
+  if (!uri) return null;
+  const dbName = (process.env.SHIVANSHAUTO_DB_NAME || 'shivanshauto').trim();
+  if (!cachedAppDbPromise) {
+    const conn = mongoose.createConnection(uri, {
+      dbName,
+      maxPoolSize: 5,
+      serverSelectionTimeoutMS: 5000,
+      connectTimeoutMS: 5000,
+    });
+    cachedAppDbPromise = conn.asPromise()
+      .then((connected) => connected.db)
+      .catch((err) => {
+        cachedAppDbPromise = null;
+        console.error('ShivanshApp DB connection error:', err.message);
+        return null;
+      });
+  }
+  return cachedAppDbPromise;
+};
+
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const getISTDateStr = (date = new Date()) => new Date(date.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+const addDaysToDateStr = (dateStr, days) => {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+};
+const diffDaysStr = (targetStr, baseStr) => {
+  if (!targetStr || !baseStr) return null;
+  const [ty, tm, td] = targetStr.split('-').map(Number);
+  const [by, bm, bd] = baseStr.split('-').map(Number);
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(by, bm - 1, bd)) / 86400000);
+};
+const normalizeFinancierName = (raw) => {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s || s === 'NA' || s === 'N/A' || s === 'NONE' || s === 'CASH') return 'CASH / DIRECT';
+  if (s.includes('SUVIDHA')) return 'LOK SUVIDHA';
+  if (s.includes('AKASA')) return 'AKASA FINANCE';
+  if (s.includes('BACL')) return 'BACL';
+  if (s.includes('IDFC')) return 'IDFC FIRST';
+  return s;
+};
+const normalizeVariantLabel = (raw) => {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s.includes('lithium')) return 'Lithium Ion';
+  if (s.includes('lead')) return 'Lead Acid';
+  return 'CNG / Other';
+};
+
+// --- Unified Non-Monetary Home Overview (Accessible to all roles: user & admin) ---
+app.get('/api/dashboard/home-overview', verifyToken, async (req, res) => {
+  try {
+    const { startDate, endDate } = req.query;
+    let dateRange = null;
+    if (startDate && endDate) {
+      const start = new Date(startDate);
+      start.setHours(0, 0, 0, 0);
+      const end = new Date(endDate);
+      end.setHours(23, 59, 59, 999);
+      if (!isNaN(start.getTime()) && !isNaN(end.getTime())) {
+        dateRange = { start, end };
+      }
+    }
+
+    const todayIST = getISTDateStr();
+    const monthPrefix = todayIST.slice(0, 7);
+
+    // Query Desktop DB (strictly non-monetary projections) + App DB in parallel
+    const [
+      allCustomers,
+      allChallans,
+      allAgreements,
+      allVehicleStocks,
+      allVehicleModels,
+      allEmployees,
+      spareCategories,
+      spareStocks,
+      allSpareBills,
+      appDb,
+    ] = await Promise.all([
+      Customer.find({}, 'generatedId personal.firstName personal.lastName address.village address.district pipeline createdAt').lean(),
+      Challan.find({}, 'customer details.challanNo details.challanDate details.model details.dto details.make details.color details.variant createdAt').populate('customer', 'personal address generatedId').lean(),
+      Agreement.find({}, 'customerId agreementId agreementType model.name loan.bankName dto.place dse.name createdAt').lean(),
+      VehicleStock.find({}, 'modelId variant voltage color status createdAt').populate('modelId', 'name').lean(),
+      VehicleModel.find({}, 'name type').lean(),
+      Employee.find({}, 'personal.firstName personal.lastName professional.role professional.status').lean(),
+      SpareCategory.find({}, 'name').lean(),
+      SpareStock.find({}, 'categoryId name qty status manualStockOut').lean(),
+      SpareBill.find({}, 'customerName customerVillage items.name items.qty isFreeService serviceNumber createdAt').sort({ createdAt: -1 }).lean(),
+      connectAppDB(),
+    ]);
+
+    // ================================
+    // 1. ENQUIRY, FOLLOW-UPS & STAFF ATTENDANCE (shivanshauto)
+    // ================================
+    let enquirySection = {
+      connected: false,
+      summary: {
+        total: 0, allTimeTotal: 0, open: 0, converted: 0, closed: 0,
+        hot: 0, warm: 0, cold: 0, evCount: 0, otherModelCount: 0,
+        evSharePct: 0, conversionRate: 0, brokersTotal: 0, brokersInPeriod: 0,
+      },
+      followups: {
+        todayCount: 0, upcomingCount: 0, overdueCount: 0, reminderWindowCount: 0,
+        logsInPeriod: 0, overdueQueue: [], todayQueue: [], upcomingQueue: [], recentLogs: [],
+      },
+      charts: {
+        dailyTrend: [], byManufacturer: [], bySegment: [], byModelType: [], topLocations: [],
+      },
+      recentEnquiries: [],
+      attendance: {
+        todayDate: todayIST, totalFieldStaff: 0, totalAppUsers: 0,
+        checkedInToday: 0, fullDayToday: 0, inFieldToday: 0, attendanceRateToday: 0,
+        activeHubs: [], weeklyTrend: [], staffList: [],
+        desktopStaff: { total: 0, active: 0, byRole: [] },
+      },
+    };
+
+    // Desktop employees summary (non-monetary)
+    const deskRoleCounts = {};
+    let deskActiveCount = 0;
+    allEmployees.forEach((emp) => {
+      if (emp.professional?.status === 'Active') deskActiveCount += 1;
+      const role = emp.professional?.role || 'Staff';
+      deskRoleCounts[role] = (deskRoleCounts[role] || 0) + 1;
+    });
+    enquirySection.attendance.desktopStaff = {
+      total: allEmployees.length,
+      active: deskActiveCount,
+      byRole: Object.entries(deskRoleCounts).map(([role, count]) => ({ role, count })),
+    };
+
+    if (appDb) {
+      const [appUsers, appEnquiries, appFollowups, appAttendance, appGeofences, appBrokers] = await Promise.all([
+        appDb.collection('users').find({}, { projection: { _id: 0, id: 1, name: 1, mobile: 1, role: 1, employee_code: 1, is_active: 1, device_name: 1 } }).toArray(),
+        appDb.collection('enquiries').find({}, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray(),
+        appDb.collection('followups').find({}, { projection: { _id: 0 } }).sort({ created_at: -1, id: -1 }).toArray(),
+        appDb.collection('attendance').find({}, { projection: { _id: 0, id: 1, user_id: 1, hub_id: 1, hub_name: 1, attendance_date: 1, check_in_at: 1, check_out_at: 1, check_in_distance_m: 1, status: 1 } }).sort({ attendance_date: -1, check_in_at: -1 }).toArray(),
+        appDb.collection('geofence_zones').find({ is_active: 1 }, { projection: { _id: 0, id: 1, hub_name: 1, radius_meters: 1 } }).sort({ id: 1 }).toArray(),
+        appDb.collection('brokers').find({}, { projection: { _id: 0, id: 1, staff_id: 1, created_at: 1 } }).toArray(),
+      ]);
+
+      const appUserMap = new Map(appUsers.map((u) => [u.id, u]));
+      const inRangeISO = (isoStr) => {
+        if (!dateRange || !isoStr) return true;
+        const dt = new Date(isoStr);
+        return dt >= dateRange.start && dt <= dateRange.end;
+      };
+
+      const filteredEnquiries = appEnquiries.filter((e) => inRangeISO(e.created_at));
+      const filteredFollowups = appFollowups.filter((f) => inRangeISO(f.created_at));
+      const filteredBrokers = appBrokers.filter((b) => inRangeISO(b.created_at));
+
+      // Followup stats per enquiry
+      const fuStatsByEnq = new Map();
+      appFollowups.forEach((f) => {
+        const prev = fuStatsByEnq.get(f.enquiry_id);
+        if (!prev) {
+          fuStatsByEnq.set(f.enquiry_id, { count: 1, latestRemark: f.remark });
+        } else {
+          prev.count += 1;
+        }
+      });
+
+      let openCount = 0, convertedCount = 0, closedCount = 0;
+      let hotCount = 0, warmCount = 0, coldCount = 0;
+      let evCount = 0, otherModelCount = 0;
+      const mfgMap = {}, segMap = {}, locMap = {};
+
+      filteredEnquiries.forEach((e) => {
+        if (e.status === 'Converted') convertedCount += 1;
+        else if (e.status === 'Closed') closedCount += 1;
+        else openCount += 1;
+
+        if (e.enquiry_type === 'Hot') hotCount += 1;
+        else if (e.enquiry_type === 'Warm') warmCount += 1;
+        else coldCount += 1;
+
+        if (e.model_type === 'EV') evCount += 1;
+        else otherModelCount += 1;
+
+        const mfg = e.manufacturer || 'Other';
+        mfgMap[mfg] = (mfgMap[mfg] || 0) + 1;
+
+        const seg = e.income_source || 'Other';
+        segMap[seg] = (segMap[seg] || 0) + 1;
+
+        const loc = e.location ? String(e.location).split(',')[0].trim() : 'Unknown';
+        locMap[loc] = (locMap[loc] || 0) + 1;
+      });
+
+      // Follow-up queues (Live from all Open enquiries regardless of creation date)
+      const overdueQueue = [];
+      const todayQueue = [];
+      const upcomingQueue = [];
+      let reminderWindowCount = 0;
+
+      const enqCountByStaff = new Map();
+      const openFuByStaff = new Map();
+      const overdueFuByStaff = new Map();
+
+      filteredEnquiries.forEach((e) => {
+        enqCountByStaff.set(e.staff_id, (enqCountByStaff.get(e.staff_id) || 0) + 1);
+      });
+
+      appEnquiries.forEach((e) => {
+        if (e.status === 'Open' && e.next_followup_date) {
+          openFuByStaff.set(e.staff_id, (openFuByStaff.get(e.staff_id) || 0) + 1);
+          const diff = diffDaysStr(e.next_followup_date, todayIST);
+          const staff = appUserMap.get(e.staff_id);
+          const fuMeta = fuStatsByEnq.get(e.id);
+          const item = {
+            id: e.id,
+            name: e.name,
+            phone: e.phone,
+            location: e.location,
+            manufacturer: e.manufacturer,
+            model_type: e.model_type,
+            enquiry_type: e.enquiry_type,
+            next_followup_date: e.next_followup_date,
+            daysUntil: diff,
+            staff_name: staff?.name || 'Unassigned',
+            followup_count: fuMeta?.count || 0,
+            latest_remark: fuMeta?.latestRemark || e.remarks || '',
+          };
+          if (diff < 0) {
+            overdueQueue.push(item);
+            overdueFuByStaff.set(e.staff_id, (overdueFuByStaff.get(e.staff_id) || 0) + 1);
+          } else if (diff === 0) {
+            todayQueue.push(item);
+            reminderWindowCount += 1;
+          } else {
+            if (diff <= 3) reminderWindowCount += 1;
+            upcomingQueue.push(item);
+          }
+        }
+      });
+
+      overdueQueue.sort((a, b) => a.next_followup_date.localeCompare(b.next_followup_date));
+      upcomingQueue.sort((a, b) => a.next_followup_date.localeCompare(b.next_followup_date));
+
+      // Daily Enquiry & Follow-up Curve (last 10 active/calendar days up to todayIST)
+      const dayKeys = [];
+      for (let i = 9; i >= 0; i -= 1) {
+        dayKeys.push(addDaysToDateStr(todayIST, -i));
+      }
+      const dailyEnqCounts = new Map(dayKeys.map((k) => [k, 0]));
+      const dailyFuDueCounts = new Map(dayKeys.map((k) => [k, 0]));
+      appEnquiries.forEach((e) => {
+        if (e.created_at) {
+          const dStr = getISTDateStr(new Date(e.created_at));
+          if (dailyEnqCounts.has(dStr)) dailyEnqCounts.set(dStr, dailyEnqCounts.get(dStr) + 1);
+        }
+        if (e.status === 'Open' && e.next_followup_date && dailyFuDueCounts.has(e.next_followup_date)) {
+          dailyFuDueCounts.set(e.next_followup_date, dailyFuDueCounts.get(e.next_followup_date) + 1);
+        }
+      });
+      // Also include upcoming next 4 days on followups or stick to recent 10 days
+      const dailyTrend = dayKeys.map((dStr) => {
+        const dt = new Date(`${dStr}T00:00:00Z`);
+        return {
+          date: dStr,
+          label: dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' }),
+          enquiries: dailyEnqCounts.get(dStr) || 0,
+          followups: dailyFuDueCounts.get(dStr) || 0,
+          isToday: dStr === todayIST,
+        };
+      });
+
+      // Followup logs enriched
+      const enqMapById = new Map(appEnquiries.map((e) => [e.id, e]));
+      const recentLogs = filteredFollowups.slice(0, 10).map((f) => {
+        const enq = enqMapById.get(f.enquiry_id);
+        const stf = appUserMap.get(f.staff_id);
+        return {
+          id: f.id,
+          customer_name: enq?.name || 'Customer',
+          customer_phone: enq?.phone || '',
+          manufacturer: enq?.manufacturer || '',
+          outcome_type: f.outcome_type,
+          remark: f.remark,
+          next_followup_date: f.next_followup_date,
+          staff_name: stf?.name || 'Staff',
+          created_at: f.created_at,
+        };
+      });
+
+      // Attendance Analytics
+      const fieldStaffUsers = appUsers.filter((u) => u.role === 'staff' && u.is_active);
+      const todayAttRows = appAttendance.filter((a) => a.attendance_date === todayIST);
+      const todayAttMap = new Map(todayAttRows.map((a) => [a.user_id, a]));
+      const monthAttByUser = new Map();
+      appAttendance.forEach((a) => {
+        if (String(a.attendance_date).startsWith(monthPrefix)) {
+          monthAttByUser.set(a.user_id, (monthAttByUser.get(a.user_id) || 0) + 1);
+        }
+      });
+
+      const brokerCountByStaff = new Map();
+      appBrokers.forEach((b) => {
+        brokerCountByStaff.set(b.staff_id, (brokerCountByStaff.get(b.staff_id) || 0) + 1);
+      });
+
+      // 7-Day Attendance Strip (last 7 days ending todayIST)
+      const weeklyTrend = [];
+      for (let i = 6; i >= 0; i -= 1) {
+        const dStr = addDaysToDateStr(todayIST, -i);
+        const dayRows = appAttendance.filter((a) => a.attendance_date === dStr);
+        const dt = new Date(`${dStr}T00:00:00Z`);
+        const checkedOut = dayRows.filter((r) => r.status === 'checked_out').length;
+        const present = dayRows.length;
+        weeklyTrend.push({
+          date: dStr,
+          label: dt.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }).slice(0, 3),
+          dayNum: Number(dStr.slice(8, 10)),
+          isToday: dStr === todayIST,
+          present,
+          checkedOut,
+          absent: Math.max(0, fieldStaffUsers.length - present),
+        });
+      }
+
+      const activeHubs = appGeofences.map((g) => ({
+        id: g.id,
+        hub_name: g.hub_name,
+        radius_meters: g.radius_meters,
+        todayCount: todayAttRows.filter((a) => a.hub_id === g.id || a.hub_name === g.hub_name).length,
+      }));
+
+      const staffList = fieldStaffUsers
+        .map((u) => {
+          const att = todayAttMap.get(u.id);
+          return {
+            id: u.id,
+            name: u.name,
+            mobile: u.mobile,
+            employee_code: u.employee_code,
+            todayStatus: att ? (att.status === 'checked_out' ? 'checked_out' : 'present') : 'absent',
+            checkInAt: att?.check_in_at || null,
+            checkOutAt: att?.check_out_at || null,
+            hubName: att?.hub_name || null,
+            distanceMeters: att?.check_in_distance_m ?? null,
+            monthPresentDays: monthAttByUser.get(u.id) || 0,
+            enquiriesCount: enqCountByStaff.get(u.id) || 0,
+            openFollowups: openFuByStaff.get(u.id) || 0,
+            overdueFollowups: overdueFuByStaff.get(u.id) || 0,
+            brokersCount: brokerCountByStaff.get(u.id) || 0,
+          };
+        })
+        .sort((a, b) => {
+          const score = (s) => (s === 'present' ? 2 : s === 'checked_out' ? 1 : 0);
+          if (score(b.todayStatus) !== score(a.todayStatus)) return score(b.todayStatus) - score(a.todayStatus);
+          return b.enquiriesCount - a.enquiriesCount;
+        });
+
+      const checkedInTodayCount = staffList.filter((s) => s.todayStatus !== 'absent').length;
+      const fullDayTodayCount = staffList.filter((s) => s.todayStatus === 'checked_out').length;
+      const inFieldTodayCount = staffList.filter((s) => s.todayStatus === 'present').length;
+
+      enquirySection = {
+        ...enquirySection,
+        connected: true,
+        summary: {
+          total: filteredEnquiries.length,
+          allTimeTotal: appEnquiries.length,
+          open: openCount,
+          converted: convertedCount,
+          closed: closedCount,
+          hot: hotCount,
+          warm: warmCount,
+          cold: coldCount,
+          evCount,
+          otherModelCount,
+          evSharePct: filteredEnquiries.length > 0 ? Math.round((evCount / filteredEnquiries.length) * 100) : 0,
+          conversionRate: filteredEnquiries.length > 0 ? Math.round((convertedCount / filteredEnquiries.length) * 100) : 0,
+          brokersTotal: appBrokers.length,
+          brokersInPeriod: filteredBrokers.length,
+        },
+        followups: {
+          todayCount: todayQueue.length,
+          upcomingCount: upcomingQueue.length,
+          overdueCount: overdueQueue.length,
+          reminderWindowCount,
+          logsInPeriod: filteredFollowups.length,
+          overdueQueue: overdueQueue.slice(0, 30),
+          todayQueue: todayQueue.slice(0, 30),
+          upcomingQueue: upcomingQueue.slice(0, 30),
+          recentLogs,
+        },
+        charts: {
+          dailyTrend,
+          byManufacturer: Object.entries(mfgMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+          bySegment: Object.entries(segMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+          byModelType: [
+            { name: 'EV', count: evCount },
+            { name: 'CNG / Other', count: otherModelCount },
+          ].filter((x) => x.count > 0),
+          topLocations: Object.entries(locMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, 6),
+        },
+        recentEnquiries: filteredEnquiries.slice(0, 30).map((e) => ({
+          id: e.id,
+          name: e.name,
+          phone: e.phone,
+          location: e.location,
+          pincode: e.pincode,
+          manufacturer: e.manufacturer,
+          model_type: e.model_type,
+          enquiry_type: e.enquiry_type,
+          status: e.status,
+          income_source: e.income_source,
+          next_followup_date: e.next_followup_date,
+          staff_name: appUserMap.get(e.staff_id)?.name || 'Staff',
+          created_at: e.created_at,
+          followup_count: fuStatsByEnq.get(e.id)?.count || 0,
+        })),
+        attendance: {
+          ...enquirySection.attendance,
+          todayDate: todayIST,
+          totalFieldStaff: fieldStaffUsers.length,
+          totalAppUsers: appUsers.length,
+          checkedInToday: checkedInTodayCount,
+          fullDayToday: fullDayTodayCount,
+          inFieldToday: inFieldTodayCount,
+          attendanceRateToday: fieldStaffUsers.length > 0 ? Math.round((checkedInTodayCount / fieldStaffUsers.length) * 100) : 0,
+          activeHubs,
+          weeklyTrend,
+          staffList,
+        },
+      };
+    }
+
+    // ================================
+    // 2. SALES, DELIVERIES & VEHICLE STOCK (Desktop DB - Non-Monetary)
+    // ================================
+    const inDateRange = (dateVal) => {
+      if (!dateRange) return true;
+      if (!dateVal) return false;
+      const dt = new Date(dateVal);
+      return dt >= dateRange.start && dt <= dateRange.end;
+    };
+
+    const filteredCustomers = dateRange ? allCustomers.filter((c) => inDateRange(c.createdAt)) : allCustomers;
+    const filteredChallans = dateRange ? allChallans.filter((c) => inDateRange(c.details?.challanDate || c.createdAt)) : allChallans;
+    const filteredChallanCustomerIds = new Set(filteredChallans.map((c) => c.customer?._id?.toString() || c.customer?.toString()).filter(Boolean));
+
+    const filteredAgreements = dateRange
+      ? allAgreements.filter((a) => filteredChallanCustomerIds.has(a.customerId?.toString()))
+      : allAgreements;
+
+    let rajhansCount = 0, bajajCount = 0, otherMakeCount = 0;
+    let lithiumCount = 0, leadAcidCount = 0, cngOtherCount = 0;
+    const salesByModelMap = {};
+    const salesByDtoMap = {};
+    const monthlyTrendMap = {};
+    const dailySalesMap = {};
+
+    const sortedChallans = [...filteredChallans].sort((a, b) => {
+      const da = new Date(a.details?.challanDate || a.createdAt).getTime();
+      const db = new Date(b.details?.challanDate || b.createdAt).getTime();
+      return da - db;
+    });
+
+    sortedChallans.forEach((c) => {
+      const makeRaw = String(c.details?.make || '').trim().toUpperCase();
+      let makeNorm = 'Other';
+      if (makeRaw.includes('BAJAJ')) {
+        bajajCount += 1;
+        makeNorm = 'Bajaj';
+      } else if (makeRaw.includes('RAJHANS')) {
+        rajhansCount += 1;
+        makeNorm = 'Rajhans';
+      } else {
+        otherMakeCount += 1;
+      }
+
+      const vLabel = normalizeVariantLabel(c.details?.variant);
+      if (vLabel === 'Lithium Ion') lithiumCount += 1;
+      else if (vLabel === 'Lead Acid') leadAcidCount += 1;
+      else cngOtherCount += 1;
+
+      const modelName = String(c.details?.model || 'Unknown').trim().toUpperCase();
+      if (!salesByModelMap[modelName]) salesByModelMap[modelName] = { name: modelName, count: 0, make: makeNorm };
+      salesByModelMap[modelName].count += 1;
+
+      const dtoRaw = String(c.details?.dto || 'PATNA').trim().toUpperCase();
+      const dto = dtoRaw.length <= 1 ? 'OTHER' : dtoRaw;
+      salesByDtoMap[dto] = (salesByDtoMap[dto] || 0) + 1;
+
+      const d = new Date(c.details?.challanDate || c.createdAt);
+      if (!isNaN(d.getTime())) {
+        const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        const mLabel = d.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
+        if (!monthlyTrendMap[ym]) monthlyTrendMap[ym] = { monthKey: ym, label: mLabel, total: 0, rajhans: 0, bajaj: 0 };
+        monthlyTrendMap[ym].total += 1;
+        if (makeNorm === 'Rajhans') monthlyTrendMap[ym].rajhans += 1;
+        else if (makeNorm === 'Bajaj') monthlyTrendMap[ym].bajaj += 1;
+
+        const ymd = getISTDateStr(d);
+        const dLabel = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+        if (!dailySalesMap[ymd]) dailySalesMap[ymd] = { dateKey: ymd, label: dLabel, total: 0, rajhans: 0, bajaj: 0 };
+        dailySalesMap[ymd].total += 1;
+        if (makeNorm === 'Rajhans') dailySalesMap[ymd].rajhans += 1;
+        else if (makeNorm === 'Bajaj') dailySalesMap[ymd].bajaj += 1;
+      }
+    });
+
+    let financedCount = 0, cashCount = 0;
+    const financierMap = {};
+    const dseUnitMap = {};
+    const agreementCustSet = new Set();
+
+    filteredAgreements.forEach((a) => {
+      if (a.customerId) agreementCustSet.add(a.customerId.toString());
+      const fin = normalizeFinancierName(a.loan?.bankName);
+      if (fin === 'CASH / DIRECT') cashCount += 1;
+      else financedCount += 1;
+      financierMap[fin] = (financierMap[fin] || 0) + 1;
+
+      const dse = String(a.dse?.name || '').trim().toUpperCase() || 'DIRECT / SHOWROOM';
+      dseUnitMap[dse] = (dseUnitMap[dse] || 0) + 1;
+    });
+
+    // Global pipeline counters
+    const pendingChallan = allCustomers.filter((c) => !c.pipeline?.challan).length;
+    const pendingAgreement = allCustomers.filter((c) => c.pipeline?.challan && !c.pipeline?.agreement).length;
+    const pipelineCompleted = allCustomers.filter((c) => c.pipeline?.agreement).length;
+
+    // Live Vehicle Stock breakdown
+    const stockModelMap = {};
+    allVehicleModels.forEach((m) => {
+      if (m.name && m.name.toUpperCase() !== 'BAJAJ') {
+        stockModelMap[m.name] = { name: m.name, available: 0, sold: 0 };
+      }
+    });
+    let totalAvailableVehicles = 0;
+    let totalSoldVehicles = 0;
+    const stockVariantMap = {};
+
+    allVehicleStocks.forEach((s) => {
+      const mName = s.modelId?.name || 'Other';
+      if (!stockModelMap[mName]) stockModelMap[mName] = { name: mName, available: 0, sold: 0 };
+      if (s.status === 'Available') {
+        totalAvailableVehicles += 1;
+        stockModelMap[mName].available += 1;
+        const v = s.variant || 'Standard';
+        stockVariantMap[v] = (stockVariantMap[v] || 0) + 1;
+      } else if (s.status === 'Sold') {
+        totalSoldVehicles += 1;
+        stockModelMap[mName].sold += 1;
+      }
+    });
+
+    const stockByModel = Object.values(stockModelMap).sort((a, b) => b.available - a.available);
+    const lowStockModels = stockByModel.filter((m) => m.available <= 1);
+
+    const recentDeliveries = [...sortedChallans]
+      .reverse()
+      .slice(0, 8)
+      .map((c) => {
+        const custIdStr = c.customer?._id?.toString();
+        const firstName = c.customer?.personal?.firstName || '';
+        const lastName = c.customer?.personal?.lastName || '';
+        return {
+          challanNo: c.details?.challanNo || '-',
+          challanDate: c.details?.challanDate || c.createdAt,
+          customerName: `${firstName} ${lastName}`.trim() || 'Customer',
+          location: [c.customer?.address?.village, c.customer?.address?.district].filter(Boolean).join(', '),
+          model: c.details?.model || '-',
+          make: c.details?.make || '-',
+          variant: normalizeVariantLabel(c.details?.variant),
+          color: c.details?.color || '-',
+          dto: c.details?.dto || '-',
+          hasAgreement: custIdStr ? (agreementCustSet.has(custIdStr) || Boolean(c.customer?.pipeline?.agreement)) : false,
+        };
+      });
+
+    const salesSection = {
+      summary: {
+        totalCustomers: filteredCustomers.length,
+        allTimeCustomers: allCustomers.length,
+        totalDeliveries: filteredChallans.length,
+        allTimeDeliveries: allChallans.length,
+        agreementsCompleted: filteredAgreements.length,
+        pendingChallan,
+        pendingAgreement,
+        pipelineCompleted,
+        rajhansCount,
+        bajajCount,
+        otherMakeCount,
+        financedCount,
+        cashCount,
+        lithiumCount,
+        leadAcidCount,
+        cngOtherCount,
+      },
+      charts: {
+        monthlyTrend: Object.values(monthlyTrendMap).sort((a, b) => a.monthKey.localeCompare(b.monthKey)),
+        dailyTrend: Object.values(dailySalesMap).sort((a, b) => a.dateKey.localeCompare(b.dateKey)),
+        byModel: Object.values(salesByModelMap).sort((a, b) => b.count - a.count).slice(0, 8),
+        byDto: Object.entries(salesByDtoMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+        byFinancier: Object.entries(financierMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+        dseLeaderboard: Object.entries(dseUnitMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, 6),
+        funnel: [
+          { stage: 'Customers', count: allCustomers.length },
+          { stage: 'Challans', count: allChallans.length },
+          { stage: 'Agreements', count: pipelineCompleted },
+        ],
+      },
+      stock: {
+        totalAvailable: totalAvailableVehicles,
+        totalSold: totalSoldVehicles,
+        byModel: stockByModel,
+        byVariant: Object.entries(stockVariantMap).map(([name, count]) => ({ name, count })),
+        lowStockModels,
+      },
+      recentDeliveries,
+    };
+
+    // ================================
+    // 3. SPARES & WORKSHOP (Desktop DB - Non-Monetary)
+    // ================================
+    const catMap = new Map(spareCategories.map((c) => [c._id.toString(), c.name]));
+    const catStats = {};
+    spareCategories.forEach((c) => { catStats[c.name] = { name: c.name, skus: 0, units: 0 }; });
+
+    let totalStockUnits = 0, inStockSkus = 0, outOfStockCount = 0, lowStockCount = 0, healthyStockCount = 0;
+    const lowStockAlerts = [];
+
+    spareStocks.forEach((s) => {
+      const qty = Number(s.qty || 0);
+      totalStockUnits += qty;
+      const catName = catMap.get(s.categoryId?.toString()) || 'OTHER';
+      if (!catStats[catName]) catStats[catName] = { name: catName, skus: 0, units: 0 };
+      catStats[catName].skus += 1;
+      catStats[catName].units += qty;
+
+      if (qty === 0 || s.status === 'Out of Stock') {
+        outOfStockCount += 1;
+        lowStockAlerts.push({ name: s.name, qty, status: 'Out of Stock', category: catName });
+      } else if (qty <= 2) {
+        lowStockCount += 1;
+        inStockSkus += 1;
+        lowStockAlerts.push({ name: s.name, qty, status: 'Low Stock', category: catName });
+      } else {
+        healthyStockCount += 1;
+        inStockSkus += 1;
+      }
+    });
+    lowStockAlerts.sort((a, b) => a.qty - b.qty);
+
+    const filteredSpareBills = dateRange ? allSpareBills.filter((b) => inDateRange(b.createdAt)) : allSpareBills;
+    const summarizeBills = (bills) => {
+      let itemsIssued = 0, freeBills = 0, paidBills = 0;
+      const itemCounts = {};
+      bills.forEach((b) => {
+        if (b.isFreeService) freeBills += 1;
+        else paidBills += 1;
+        (b.items || []).forEach((it) => {
+          const q = Number(it.qty || 0);
+          itemsIssued += q;
+          if (it.name) itemCounts[it.name] = (itemCounts[it.name] || 0) + q;
+        });
+      });
+      const topMoving = Object.entries(itemCounts)
+        .map(([name, qty]) => ({ name, qty }))
+        .sort((a, b) => b.qty - a.qty)
+        .slice(0, 6);
+      return { itemsIssued, freeBills, paidBills, topMoving };
+    };
+
+    const periodSpareSummary = summarizeBills(filteredSpareBills);
+    const allTimeSpareSummary = summarizeBills(allSpareBills);
+
+    const recentSpareBills = (filteredSpareBills.length > 0 ? filteredSpareBills : allSpareBills)
+      .slice(0, 6)
+      .map((b) => {
+        const totalQty = (b.items || []).reduce((s, it) => s + Number(it.qty || 0), 0);
+        return {
+          id: b._id.toString().slice(-6).toUpperCase(),
+          customerName: b.customerName,
+          customerVillage: b.customerVillage || '',
+          itemsSummary: (b.items || []).map((i) => `${i.qty}x ${i.name}`).join(', '),
+          totalQty,
+          isFreeService: Boolean(b.isFreeService),
+          serviceNumber: b.serviceNumber || '',
+          date: b.createdAt,
+        };
+      });
+
+    const sparesSection = {
+      summary: {
+        totalSkus: spareStocks.length,
+        inStockSkus,
+        outOfStockCount,
+        lowStockCount,
+        healthyStockCount,
+        totalStockUnits,
+        totalBillsInPeriod: filteredSpareBills.length,
+        allTimeBills: allSpareBills.length,
+        totalItemsIssuedInPeriod: periodSpareSummary.itemsIssued,
+        allTimeItemsIssued: allTimeSpareSummary.itemsIssued,
+        freeServiceBills: periodSpareSummary.freeBills,
+        paidServiceBills: periodSpareSummary.paidBills,
+      },
+      charts: {
+        byCategory: Object.values(catStats),
+        topMovingItems: periodSpareSummary.topMoving.length > 0 ? periodSpareSummary.topMoving : allTimeSpareSummary.topMoving,
+        isShowingAllTimeTopMoving: periodSpareSummary.topMoving.length === 0 && allTimeSpareSummary.topMoving.length > 0,
+        stockHealth: [
+          { name: 'Healthy', value: healthyStockCount },
+          { name: 'Low Stock', value: lowStockCount },
+          { name: 'Out of Stock', value: outOfStockCount },
+        ].filter((x) => x.value > 0),
+      },
+      lowStockAlerts: lowStockAlerts.slice(0, 8),
+      recentBills: recentSpareBills,
+    };
+
+    res.json({
+      meta: {
+        todayIST,
+        lastUpdated: new Date().toISOString(),
+        appConnected: enquirySection.connected,
+        appSourceUrl: process.env.SHIVANSHAUTO_API_URL || 'https://shivanshauto-api.vercel.app',
+        isPeriodFiltered: Boolean(dateRange),
+      },
+      enquirySection,
+      salesSection,
+      sparesSection,
+    });
+  } catch (error) {
+    console.error('Home overview error:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // --- CRM Routes (Customers) ---
 
 app.get('/api/customers', verifyToken, async (req, res) => {
