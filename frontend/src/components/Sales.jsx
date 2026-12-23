@@ -10,7 +10,7 @@ import {
   X, Trash2, Eye, Clock, MapPin, AlertCircle, Lock, ArrowDown, ShieldCheck, Mail, Edit2, Zap, Tag, Layers, ClipboardCheck, Fingerprint,
   
   // New Icons
-  Printer, Car, ScrollText, Landmark, UserCheck, Calculator, Share2, Package
+  Printer, Car, ScrollText, Landmark, UserCheck, Calculator, Share2, Package, RefreshCw, RotateCcw
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
@@ -21,12 +21,39 @@ const API_URL = (import.meta.env.VITE_API_URL || '') + '/api';
 // ==========================================
 // 1. COMPONENT: ACTION MODAL
 // ==========================================
-const ActionModal = ({ customer, onClose, onNavigate, theme }) => {
+const ActionModal = ({ customer, onClose, onNavigate, onRollbackSuccess, theme }) => {
+  const [deleting, setDeleting] = useState(false);
   if (!customer) return null;
 
   const isChallanDone = customer.pipeline.challan;
   const isAgreementDone = customer.pipeline.agreement;
   const isAgreementLocked = !isChallanDone;
+  const detectedBajaj = customer.vehicleType === 'BAJAJ' || (customer.challanMake || '').toUpperCase() === 'BAJAJ';
+
+  const handleDeleteCustomer = async () => {
+    if (!window.confirm(`Delete "${customer.name}" permanently?\n\nThis will also delete any Challan, restore Chassis Stock back to Available, delete any Agreement, and remove linked Dues collections & Ledger entries.`)) {
+      return;
+    }
+    setDeleting(true);
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(`${API_URL}/customers/${customer.originalId}`, {
+        method: 'DELETE',
+        headers: { Authorization: token }
+      });
+      if (res.ok) {
+        onRollbackSuccess();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.message || err.error || 'Failed to delete customer');
+      }
+    } catch (err) {
+      console.error('Delete customer error', err);
+      alert('Network error deleting customer');
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const steps = [
       { id: 'created', label: 'Profile Created', date: new Date(customer.createdAt).toLocaleDateString() },
@@ -167,60 +194,93 @@ const ActionModal = ({ customer, onClose, onNavigate, theme }) => {
 
             <div className="flex-1 p-8 overflow-y-auto relative space-y-6">
                 
-                {/* BUTTON: CHALLAN */}
-                <button onClick={() => onNavigate(isChallanDone ? 'view-challan' : 'challan')} className={`w-full group text-left relative overflow-hidden rounded-2xl border-2 transition-all duration-300 ease-out flex items-start gap-5 p-5 ${isChallanDone ? 'bg-white border-emerald-100 hover:border-emerald-300 shadow-sm' : 'bg-white border-slate-100 shadow-xl shadow-slate-200/40 hover:border-emerald-400 hover:shadow-emerald-100 hover:-translate-y-1'}`}>
-                    <div className={`h-12 w-12 rounded-xl flex items-center justify-center shrink-0 transition-colors shadow-sm ${isChallanDone ? 'bg-emerald-100 text-emerald-600' : 'bg-slate-50 text-slate-400 group-hover:bg-emerald-50 group-hover:text-emerald-600'}`}>
-                        {isChallanDone ? <Eye className="h-6 w-6" /> : <Truck className="h-6 w-6" />}
-                    </div>
-                    <div className="flex-1">
-                        <div className="flex justify-between items-center mb-1">
-                            <h4 className={`text-sm font-bold ${isChallanDone ? 'text-slate-800' : 'text-slate-800'}`}>{isChallanDone ? 'View Challan' : 'Vehicle Challan'}</h4>
-                            {isChallanDone ? <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-1 rounded border border-emerald-100"><CheckCircle2 className="h-3 w-3" /> COMPLETED</span> : <span className="flex items-center gap-1 text-[10px] font-bold text-white bg-emerald-500 px-2 py-1 rounded shadow-sm shadow-emerald-200">START NOW <ArrowDownRight className="h-3 w-3" /></span>}
-                        </div>
-                        <p className="text-xs text-slate-500 leading-relaxed max-w-[90%]">{isChallanDone ? 'Review generated document and edit if necessary.' : 'Generate the vehicle delivery challan. Includes engine number, chassis number, and checklist.'}</p>
-                    </div>
-                </button>
-
-                {/* BUTTON: AGREEMENT */}
-                {!isAgreementLocked && !isAgreementDone ? (
-                    <div className="w-full relative overflow-hidden rounded-2xl border-2 bg-white border-slate-100 shadow-xl shadow-slate-200/40 flex flex-row transition-all duration-300 hover:border-violet-400 hover:shadow-violet-100">
-                        {/* BAJAJ HALF */}
-                        <button 
-                            onClick={() => onNavigate('agreement-bajaj')}
-                            className="flex-1 p-5 border-r border-slate-100 hover:bg-violet-50 group flex flex-col items-start gap-3 transition-colors text-left"
+                {/* BUTTON / SPLIT: CHALLAN */}
+                {!isChallanDone ? (
+                    <div className="w-full relative overflow-hidden rounded-2xl border-2 bg-white border-slate-100 shadow-xl shadow-slate-200/40 flex flex-col sm:flex-row transition-all duration-300">
+                        <button
+                            onClick={() => onNavigate('challan-bajaj')}
+                            className="flex-1 p-5 border-b sm:border-b-0 sm:border-r border-slate-100 hover:bg-indigo-50/70 group flex flex-col items-start gap-3 transition-colors text-left cursor-pointer"
                         >
-                            <div className="h-10 w-10 rounded-xl bg-slate-50 text-slate-400 group-hover:bg-violet-100 group-hover:text-violet-600 flex items-center justify-center transition-colors">
-                                <ScrollText className="h-5 w-5" />
+                            <div className="flex items-center justify-between w-full">
+                                <div className="h-10 w-10 rounded-xl bg-indigo-50 text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white flex items-center justify-center transition-colors">
+                                    <Truck className="h-5 w-5" />
+                                </div>
+                                <span className="text-[10px] font-extrabold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full uppercase">Bajaj</span>
                             </div>
                             <div>
-                                <div className="flex justify-between items-center mb-1 w-full">
-                                    <h4 className="text-sm font-bold text-slate-800 group-hover:text-violet-700 transition-colors">Rental Agreement (Bajaj)</h4>
-                                </div>
-                                <p className="text-[10px] font-medium text-slate-500 leading-relaxed">Generate contract for Bajaj vehicles.</p>
+                                <h4 className="text-sm font-bold text-slate-800 group-hover:text-indigo-700 transition-colors">Bajaj Challan</h4>
+                                <p className="text-[11px] font-medium text-slate-500 leading-relaxed mt-0.5">Create Bajaj delivery challan using Bajaj catalog models.</p>
                             </div>
                         </button>
 
-                        {/* EV HALF */}
-                        <button 
-                            onClick={() => onNavigate('agreement-ev')}
-                            className="flex-1 p-5 hover:bg-violet-50 group flex flex-col items-start gap-3 transition-colors text-left"
+                        <button
+                            onClick={() => onNavigate('challan-ev')}
+                            className="flex-1 p-5 hover:bg-emerald-50/70 group flex flex-col items-start gap-3 transition-colors text-left cursor-pointer"
                         >
-                            <div className="h-10 w-10 rounded-xl bg-slate-50 text-slate-400 group-hover:bg-violet-100 group-hover:text-violet-600 flex items-center justify-center transition-colors">
-                                <Zap className="h-5 w-5" />
+                            <div className="flex items-center justify-between w-full">
+                                <div className="h-10 w-10 rounded-xl bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center transition-colors">
+                                    <Zap className="h-5 w-5" />
+                                </div>
+                                <span className="text-[10px] font-extrabold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full uppercase">EV · Stock</span>
                             </div>
                             <div>
-                                <div className="flex justify-between items-center mb-1 w-full">
-                                    <h4 className="text-sm font-bold text-slate-800 group-hover:text-violet-700 transition-colors">Rental Agreement (EV)</h4>
-                                </div>
-                                <p className="text-[10px] font-medium text-slate-500 leading-relaxed">Generate contract for Electric vehicles.</p>
+                                <h4 className="text-sm font-bold text-slate-800 group-hover:text-emerald-700 transition-colors">EV Challan (Rajhans)</h4>
+                                <p className="text-[11px] font-medium text-slate-500 leading-relaxed mt-0.5">Auto-fill model, chassis, battery &amp; motor from EV stock.</p>
                             </div>
                         </button>
                     </div>
                 ) : (
+                    <button onClick={() => onNavigate('view-challan')} className="w-full group text-left relative overflow-hidden rounded-2xl border-2 transition-all duration-300 ease-out flex items-start gap-5 p-5 bg-white border-emerald-100 hover:border-emerald-300 shadow-sm cursor-pointer">
+                        <div className="h-12 w-12 rounded-xl flex items-center justify-center shrink-0 transition-colors shadow-sm bg-emerald-100 text-emerald-600">
+                            <Eye className="h-6 w-6" />
+                        </div>
+                        <div className="flex-1">
+                            <div className="flex justify-between items-center mb-1 gap-2">
+                                <div className="flex items-center gap-2">
+                                    <h4 className="text-sm font-bold text-slate-800">View Challan</h4>
+                                    {customer.vehicleType && (
+                                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${detectedBajaj ? 'bg-indigo-50 text-indigo-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                                            {detectedBajaj ? 'Bajaj' : 'EV (Rajhans)'}
+                                        </span>
+                                    )}
+                                </div>
+                                <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-1 rounded border border-emerald-100"><CheckCircle2 className="h-3 w-3" /> COMPLETED</span>
+                            </div>
+                            <p className="text-xs text-slate-500 leading-relaxed max-w-[90%]">Review challan, edit vehicle details, or roll back to pending challan.</p>
+                        </div>
+                    </button>
+                )}
+
+                {/* BUTTON: AGREEMENT (AUTO-SELECTED FROM CHALLAN TYPE) */}
+                {!isAgreementLocked && !isAgreementDone ? (
+                    <button
+                        onClick={() => onNavigate(detectedBajaj ? 'agreement-bajaj' : 'agreement-ev')}
+                        className="w-full group text-left relative overflow-hidden rounded-2xl border-2 bg-white border-slate-100 shadow-xl shadow-slate-200/40 hover:border-violet-400 hover:shadow-violet-100 hover:-translate-y-0.5 transition-all duration-300 flex items-start gap-5 p-5 cursor-pointer"
+                    >
+                        <div className={`h-12 w-12 rounded-xl flex items-center justify-center shrink-0 transition-colors shadow-sm ${detectedBajaj ? 'bg-indigo-50 text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white' : 'bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white'}`}>
+                            {detectedBajaj ? <ScrollText className="h-6 w-6" /> : <Zap className="h-6 w-6" />}
+                        </div>
+                        <div className="flex-1">
+                            <div className="flex justify-between items-center mb-1 gap-2">
+                                <h4 className="text-sm font-bold text-slate-800">
+                                    {detectedBajaj ? 'Create Bajaj Agreement' : 'Create EV Agreement (Rajhans)'}
+                                </h4>
+                                <span className={`px-2 py-1 rounded text-[10px] font-bold uppercase ${detectedBajaj ? 'bg-indigo-50 text-indigo-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                                    Auto-matched · Start Now
+                                </span>
+                            </div>
+                            <p className="text-xs text-slate-500 leading-relaxed max-w-[90%]">
+                                {detectedBajaj
+                                    ? 'Opens Bajaj Agreement automatically based on the Bajaj Challan.'
+                                    : 'Opens EV Agreement with Chassis No., locked Model & Stock Ex-Showroom auto-filled.'}
+                            </p>
+                        </div>
+                    </button>
+                ) : (
                     <button 
                         onClick={() => !isAgreementLocked && onNavigate(isAgreementDone ? 'view-agreement' : 'agreement')} 
                         disabled={isAgreementLocked} 
-                        className={`w-full group text-left relative overflow-hidden rounded-2xl border-2 transition-all duration-300 ease-out flex items-start gap-5 p-5 ${isAgreementLocked ? 'bg-slate-50/50 border-slate-100 opacity-60 cursor-not-allowed grayscale-[0.8]' : 'bg-white border-slate-100 shadow-xl shadow-slate-200/40 hover:border-violet-400 hover:shadow-violet-100 hover:-translate-y-1'}`}
+                        className={`w-full group text-left relative overflow-hidden rounded-2xl border-2 transition-all duration-300 ease-out flex items-start gap-5 p-5 ${isAgreementLocked ? 'bg-slate-50/50 border-slate-100 opacity-60 cursor-not-allowed grayscale-[0.8]' : 'bg-white border-slate-100 shadow-xl shadow-slate-200/40 hover:border-violet-400 hover:shadow-violet-100 hover:-translate-y-1 cursor-pointer'}`}
                     >
                         <div className={`h-12 w-12 rounded-xl flex items-center justify-center shrink-0 transition-colors shadow-sm ${isAgreementLocked ? 'bg-slate-100 text-slate-300' : isAgreementDone ? 'bg-emerald-100 text-emerald-600' : 'bg-slate-50 text-slate-400 group-hover:bg-violet-50 group-hover:text-violet-600'}`}>
                             {isAgreementLocked ? <Lock className="h-5 w-5" /> : isAgreementDone ? <Check className="h-6 w-6" /> : <ScrollText className="h-6 w-6" />}
@@ -231,14 +291,20 @@ const ActionModal = ({ customer, onClose, onNavigate, theme }) => {
                                 {isAgreementLocked && <span className="flex items-center gap-1 text-[10px] font-bold text-slate-400 bg-slate-100 px-2 py-1 rounded"><Lock className="h-3 w-3" /> LOCKED</span>}
                                 {!isAgreementLocked && isAgreementDone && <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-1 rounded border border-emerald-100"><CheckCircle2 className="h-3 w-3" /> COMPLETED</span>}
                             </div>
-                            <p className="text-xs text-slate-500 leading-relaxed max-w-[90%]">{isAgreementLocked ? 'Complete the Challan step to unlock the legal rental agreement generation.' : 'Generate and sign the legal rental contract details including loan and payment info.'}</p>
+                            <p className="text-xs text-slate-500 leading-relaxed max-w-[90%]">{isAgreementLocked ? 'Complete either Bajaj Challan or EV Challan first to unlock Agreement.' : 'Review financial contract, edit fields, or roll back agreement.'}</p>
                         </div>
                     </button>
                 )}
             </div>
             
             <div className="p-4 bg-slate-50 border-t border-slate-100 flex justify-between items-center">
-                <button className="text-xs font-bold text-slate-400 hover:text-rose-500 flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-rose-50 transition-colors"><Trash2 className="h-3.5 w-3.5" /> Delete</button>
+                <button
+                    onClick={handleDeleteCustomer}
+                    disabled={deleting}
+                    className="text-xs font-bold text-slate-500 hover:text-rose-600 flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                    <Trash2 className="h-3.5 w-3.5" /> {deleting ? 'Deleting...' : 'Delete Record'}
+                </button>
                 <div className="flex gap-3">
                     <button onClick={exportCustomerData} className={`px-4 py-2 text-white border border-transparent shadow-sm hover:shadow-md hover:-translate-y-0.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${theme.primary}`}><Download className="h-3.5 w-3.5" /> Export Excel</button>
                     <button onClick={onClose} className="px-4 py-2 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-600 hover:bg-slate-50 transition-colors">Close</button>
@@ -251,11 +317,12 @@ const ActionModal = ({ customer, onClose, onNavigate, theme }) => {
 };
 
 // ==========================================
-// 2. COMPONENT: VIEW CHALLAN (COMPACT)
+// 2. COMPONENT: VIEW CHALLAN (COMPACT + ROLLBACK)
 // ==========================================
-const ViewChallan = ({ theme, customer, onBack, onEdit }) => {
+const ViewChallan = ({ theme, customer, onBack, onEdit, onRollback }) => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [rollingBack, setRollingBack] = useState(false);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -272,8 +339,36 @@ const ViewChallan = ({ theme, customer, onBack, onEdit }) => {
     fetchData();
   }, [customer]);
 
-  if (loading) return <div className="h-full flex items-center justify-center text-slate-400 font-bold animate-pulse text-sm">Accessing Database...</div>;
+  const handleRollbackChallan = async () => {
+    if (!data?._id) return;
+    if (!window.confirm(`Rollback & delete Challan #${data.details?.challanNo || ''}?\n\nThis will:\n• Restore Chassis "${data.engine?.frameNo || 'N/A'}" back to Available Stock\n• Delete any linked Agreement & Dues collections/ledger entries\n• Reset customer back to Pending Challan`)) {
+      return;
+    }
+    setRollingBack(true);
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(`${API_URL}/challan/${data._id}`, {
+        method: 'DELETE',
+        headers: { Authorization: token }
+      });
+      if (res.ok) {
+        onRollback();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.message || err.error || 'Failed to rollback challan');
+      }
+    } catch (err) {
+      console.error('Challan rollback error:', err);
+      alert('Network error rolling back challan');
+    } finally {
+      setRollingBack(false);
+    }
+  };
+
+  if (loading) return <div className="h-full flex items-center justify-center text-slate-400 font-bold animate-pulse text-sm">Loading Challan...</div>;
   if (!data) return <div className="h-full flex items-center justify-center text-rose-500 font-bold text-sm">Error loading challan data.</div>;
+
+  const isBajajChallan = (data.details?.make || '').toUpperCase() === 'BAJAJ';
 
   const GridItem = ({ label, value, icon: Icon }) => (
     <div className="flex flex-col border-r border-slate-100 last:border-0 px-4 py-3">
@@ -296,8 +391,18 @@ const ViewChallan = ({ theme, customer, onBack, onEdit }) => {
                  </button>
                  <div className="h-6 w-px bg-slate-200 mx-1"></div>
                  <h1 className="text-sm font-bold text-slate-700">Delivery Challan</h1>
+                 <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${isBajajChallan ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}`}>
+                    {isBajajChallan ? 'Bajaj' : 'EV (Rajhans)'}
+                 </span>
              </div>
-             <div className="flex items-center gap-3">
+             <div className="flex items-center gap-2">
+                <button
+                    onClick={handleRollbackChallan}
+                    disabled={rollingBack}
+                    className="px-3 py-2 rounded-lg text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 hover:bg-rose-100 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                   <RotateCcw className="h-3.5 w-3.5" /> {rollingBack ? 'Rolling back...' : 'Rollback Challan'}
+                </button>
                 <button onClick={() => window.print()} className="px-3 py-2 rounded-lg text-xs font-bold text-slate-600 border border-slate-200 hover:bg-slate-50 flex items-center gap-2">
                    <Printer className="h-3.5 w-3.5" /> Print
                 </button>
@@ -426,30 +531,68 @@ const ViewChallan = ({ theme, customer, onBack, onEdit }) => {
 };
 
 // ==========================================
-// 3. COMPONENT: VIEW AGREEMENT (READ-ONLY)
+// 3. COMPONENT: VIEW AGREEMENT (READ-ONLY + ROLLBACK)
 // ==========================================
-const ViewAgreement = ({ theme, customer, onBack, onEdit }) => {
+const ViewAgreement = ({ theme, customer, onBack, onEdit, onRollback }) => {
     const [data, setData] = useState(null);
+    const [challanInfo, setChallanInfo] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [rollingBack, setRollingBack] = useState(false);
    
     useEffect(() => {
       const fetchData = async () => {
           try {
               const token = localStorage.getItem('token');
-              const res = await fetch(`${API_URL}/agreement/${customer.originalId}`, { headers: { 'Authorization': token } });
-              if (res.ok) {
-                  const json = await res.json();
-                  setData(json);
+              const [agRes, chRes] = await Promise.all([
+                  fetch(`${API_URL}/agreement/${customer.originalId}`, { headers: { 'Authorization': token } }),
+                  fetch(`${API_URL}/challan/${customer.originalId}`, { headers: { 'Authorization': token } })
+              ]);
+              if (agRes.ok) {
+                  setData(await agRes.json());
+              }
+              if (chRes.ok) {
+                  setChallanInfo(await chRes.json());
               }
           } catch (e) { console.error(e); } 
           finally { setLoading(false); }
       };
       fetchData();
     }, [customer]);
+
+    const handleRollbackAgreement = async () => {
+      if (!data?._id) return;
+      if (!window.confirm(`Rollback & delete Agreement #${data.agreementId || ''}?\n\nThis will delete this Agreement plus any linked Dues collections & Ledger entries, returning ${customer.name} to Pending Agreement.`)) {
+        return;
+      }
+      setRollingBack(true);
+      try {
+        const token = localStorage.getItem('token');
+        const res = await fetch(`${API_URL}/agreement/${data._id}`, {
+          method: 'DELETE',
+          headers: { Authorization: token }
+        });
+        if (res.ok) {
+          onRollback();
+        } else {
+          const err = await res.json().catch(() => ({}));
+          alert(err.message || err.error || 'Failed to rollback agreement');
+        }
+      } catch (err) {
+        console.error('Agreement rollback error:', err);
+        alert('Network error rolling back agreement');
+      } finally {
+        setRollingBack(false);
+      }
+    };
    
     if (loading) return <div className="h-full flex items-center justify-center text-slate-400 font-bold animate-pulse text-sm">Loading Agreement...</div>;
     if (!data) return <div className="h-full flex items-center justify-center text-rose-500 font-bold text-sm">Agreement not found.</div>;
    
+    const isEV = data.agreementType === 'TYPE2';
+    const dtoComputed = (parseFloat(data.dto?.registration || 0) + parseFloat(data.dto?.permit || 0) + parseFloat(data.dto?.onlinePayment || 0));
+    const targetRegOrRto = parseFloat(isEV ? data.model?.registration : data.model?.rto) || 0;
+    const isDtoMatch = Math.abs(dtoComputed - targetRegOrRto) < 0.01;
+
     // Reusable Read-only Field Component
     const Field = ({ label, value }) => (
         <div className="bg-slate-50 rounded-lg p-3 border border-slate-100">
@@ -458,12 +601,15 @@ const ViewAgreement = ({ theme, customer, onBack, onEdit }) => {
         </div>
     );
 
-    const Section = ({ title, icon: Icon, children }) => (
+    const Section = ({ title, icon: Icon, rightBadge, children }) => (
         <div className="mb-8">
-            <h3 className="text-sm font-extrabold text-slate-800 mb-4 flex items-center gap-2">
-                {Icon && <Icon className={`h-4 w-4 ${theme.text}`} />}
-                {title}
-            </h3>
+            <div className="flex items-center justify-between gap-2 mb-4">
+                <h3 className="text-sm font-extrabold text-slate-800 flex items-center gap-2">
+                    {Icon && <Icon className={`h-4 w-4 ${theme.text}`} />}
+                    {title}
+                </h3>
+                {rightBadge}
+            </div>
             {children}
         </div>
     );
@@ -478,10 +624,19 @@ const ViewAgreement = ({ theme, customer, onBack, onEdit }) => {
                    </button>
                    <div className="h-6 w-px bg-slate-200 mx-1"></div>
                    <h1 className="text-sm font-bold text-slate-700">View Agreement</h1>
+                   <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${isEV ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-indigo-50 text-indigo-700 border border-indigo-200'}`}>
+                      {isEV ? 'EV (Rajhans)' : 'Bajaj'}
+                   </span>
                </div>
-               <div className="flex items-center gap-3">
-                  <button className="px-3 py-2 rounded-lg text-xs font-bold text-slate-600 border border-slate-200 hover:bg-slate-50 flex items-center gap-2"><Download className="h-3.5 w-3.5" /> Download</button>
-                  <button className="px-3 py-2 rounded-lg text-xs font-bold text-slate-600 border border-slate-200 hover:bg-slate-50 flex items-center gap-2"><Share2 className="h-3.5 w-3.5" /> Share</button>
+               <div className="flex items-center gap-2">
+                  <button
+                      onClick={handleRollbackAgreement}
+                      disabled={rollingBack}
+                      className="px-3 py-2 rounded-lg text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 hover:bg-rose-100 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                      <RotateCcw className="h-3.5 w-3.5" /> {rollingBack ? 'Rolling back...' : 'Rollback Agreement'}
+                  </button>
+                  <button onClick={() => window.print()} className="px-3 py-2 rounded-lg text-xs font-bold text-slate-600 border border-slate-200 hover:bg-slate-50 flex items-center gap-2"><Printer className="h-3.5 w-3.5" /> Print</button>
                   <button onClick={() => onEdit(data)} className={`px-4 py-2 rounded-lg text-xs font-bold text-white shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all flex items-center gap-2 ${theme.primary}`}>
                      <Edit2 className="h-3.5 w-3.5" /> Edit Agreement
                   </button>
@@ -490,9 +645,18 @@ const ViewAgreement = ({ theme, customer, onBack, onEdit }) => {
    
           {/* CONTENT */}
           <div className="flex-1 overflow-y-auto p-4 md:p-10">
-              <div className="max-w-5xl mx-auto bg-white p-8 rounded-xl shadow-lg border border-slate-100">
-                  <div className="mb-6">
-                      <p className="text-sm text-slate-500">Customer Name : <span className="font-bold text-slate-800">{customer.name}</span></p>
+              <div className="max-w-5xl mx-auto bg-white p-8 rounded-2xl shadow-lg border border-slate-100">
+                  <div className="mb-6 flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
+                      <div>
+                          <p className="text-xs font-bold text-slate-400 uppercase">Customer</p>
+                          <p className="text-lg font-black text-slate-900">{customer.name}</p>
+                      </div>
+                      {challanInfo?.engine?.frameNo && (
+                          <div className="px-4 py-2 rounded-xl bg-slate-900 text-white">
+                              <span className="block text-[9px] font-bold text-slate-400 uppercase">Chassis No.</span>
+                              <span className="font-mono text-sm font-black tracking-wide">{challanInfo.engine.frameNo}</span>
+                          </div>
+                      )}
                   </div>
    
                   <Section title="Agreement ID">
@@ -506,7 +670,7 @@ const ViewAgreement = ({ theme, customer, onBack, onEdit }) => {
                           <Field label="Model" value={data.model?.name} />
                           <Field label="Ex-Showroom" value={data.model?.exShowroom} />
                           <Field label="Insurance" value={data.model?.insurance} />
-                          {data.agreementType === 'TYPE2' ? (
+                          {isEV ? (
                               <>
                                   <Field label="Registration" value={data.model?.registration} />
                                   <div className="bg-slate-100 rounded-lg p-3 border border-slate-200">
@@ -521,7 +685,7 @@ const ViewAgreement = ({ theme, customer, onBack, onEdit }) => {
                           ) : (
                               <>
                                   <Field label="RTO" value={data.model?.rto} />
-                                  <Field label="Permit" value={data.model?.permit} />
+                                  <Field label="Permit / Charging Unit" value={data.model?.permit} />
                                   <Field label="Discount" value={data.model?.discount} />
                                   <div className="bg-indigo-50 rounded-lg p-3 border border-indigo-100">
                                       <span className="block text-[10px] font-bold text-indigo-400 uppercase tracking-wider mb-1">On Road Price</span>
@@ -533,7 +697,7 @@ const ViewAgreement = ({ theme, customer, onBack, onEdit }) => {
                   </Section>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                    {data.agreementType !== 'TYPE2' && (
+                    {!isEV && (
                         <Section title="Magadh Margin" icon={MapPin}>
                             <div className="grid grid-cols-1 gap-4">
                                 <Field label="Magadh Margin" value={data.magadhMargin} />
@@ -550,7 +714,15 @@ const ViewAgreement = ({ theme, customer, onBack, onEdit }) => {
                         </div>
                     </Section>
 
-                    <Section title="DTO Details" icon={MapPin}>
+                    <Section
+                        title="DTO Details (Records Only)"
+                        icon={MapPin}
+                        rightBadge={
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${isDtoMatch ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
+                                {isDtoMatch ? `Matches ${isEV ? 'Reg' : 'RTO'} ✓` : `${isEV ? 'Reg' : 'RTO'}: ${targetRegOrRto.toFixed(0)} vs DTO: ${dtoComputed.toFixed(0)}`}
+                            </span>
+                        }
+                    >
                         <div className="grid grid-cols-1 gap-4">
                              <div className="grid grid-cols-2 gap-4">
                                 <Field label="DTO Place" value={data.dto?.place} />
@@ -561,7 +733,7 @@ const ViewAgreement = ({ theme, customer, onBack, onEdit }) => {
                                 <Field label="DTO Online Payment" value={data.dto?.onlinePayment} />
                              </div>
                              <div className="grid grid-cols-2 gap-4">
-                                <Field label="DTO Total" value={data.dto?.total} />
+                                <Field label="DTO Total" value={dtoComputed.toFixed(2)} />
                              </div>
                         </div>
                     </Section>
@@ -641,11 +813,21 @@ const Input = ({ label, value, onChange, type="text", prefix, theme, readOnly=fa
 // ==========================================
 // 4. COMPONENT: RENTAL AGREEMENT FORM
 // ==========================================
-const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
+const AgreementForm = ({ theme, onBack, customer, onSuccess, onRollback, initialData }) => {
+    const isEditing = Boolean(initialData && initialData._id);
     const [loading, setLoading] = useState(false);
+    const [dataLoading, setDataLoading] = useState(true);
+    const [rollingBack, setRollingBack] = useState(false);
+    const [vehicleMeta, setVehicleMeta] = useState({
+        chassisNo: customer?.chassisNo || '',
+        motorNo: '',
+        color: '',
+        batteryNo: '',
+        stockPurchaseRate: null
+    });
     
-    const [formData, setFormData] = useState(initialData && initialData._id ? initialData : {
-      agreementType: initialData?.agreementType || 'NORMAL',
+    const [formData, setFormData] = useState(isEditing ? initialData : {
+      agreementType: initialData?.agreementType || (customer?.vehicleType === 'BAJAJ' ? 'NORMAL' : 'TYPE2'),
       agreementId: '',
       model: { name: '', exShowroom: '0', insurance: '0', rto: '0', permit: '0', registration: '0', discount: '0', onRoadPrice: '0.00', landingPrice: '0.00', sellingPrice: '0.00' },
       loan: { bankName: '', amount: '', processingFee: '' },
@@ -662,68 +844,89 @@ const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
 
     useEffect(() => {
         const fetchData = async () => {
+            setDataLoading(true);
             const token = localStorage.getItem('token');
-            if (!token) return;
+            if (!token) { setDataLoading(false); return; }
 
             try {
-                // 1. Fetch inventory models (for the dropdown)
-                const invRes = await fetch(`${API_URL}/inventory`, { headers: { 'Authorization': token } });
+                const [invRes, empRes, challanRes] = await Promise.all([
+                    fetch(`${API_URL}/inventory`, { headers: { 'Authorization': token } }),
+                    fetch(`${API_URL}/employees`, { headers: { 'Authorization': token } }),
+                    customer?.originalId
+                        ? fetch(`${API_URL}/challan/${customer.originalId}`, { headers: { 'Authorization': token } })
+                        : Promise.resolve(null)
+                ]);
+
                 if (invRes.ok) {
-                    const invData = await invRes.json();
-                    setStocks(invData);
+                    setStocks(await invRes.json());
                 }
 
-                // 2. Fetch Employees for DSE Selection
-                const empRes = await fetch(`${API_URL}/employees`, { headers: { 'Authorization': token } });
                 if (empRes.ok) {
                     const empData = await empRes.json();
-                    // Filter: Only Active DSEs
-                    const dses = empData.filter(e => 
-                        e.professional?.role === 'DSE' && 
-                        e.professional?.status === 'Active'
-                    ).map(e => `${e.personal.firstName} ${e.personal.lastName}`);
+                    const dses = empData
+                        .filter(e => e.professional?.role === 'DSE' && e.professional?.status === 'Active')
+                        .map(e => `${e.personal.firstName} ${e.personal.lastName}`);
                     setDseList(dses);
                 }
 
-                // 3. If creating new, fetch challan to auto-fill data
-                if (!initialData && customer?.originalId) {
-                    const challanRes = await fetch(`${API_URL}/challan/${customer.originalId}`, { headers: { 'Authorization': token } });
-                    if (challanRes.ok) {
-                        const challanData = await challanRes.json();
-                        
-                        // Try to fetch exact unit pricing by Chassis No (frameNo)
-                        if (challanData.engine?.frameNo) {
-                            const unitRes = await fetch(`${API_URL}/stocks/chassis/${challanData.engine.frameNo}`, { headers: { 'Authorization': token } });
-                            if (unitRes.ok) {
-                                const unitData = await unitRes.json();
-                                setFormData(prev => ({
-                                    ...prev,
-                                    model: {
-                                        ...prev.model,
-                                        name: unitData.modelId?.name || challanData.details?.model || '',
-                                        landingPrice: (unitData.purchaseRate || 0).toString()
-                                    }
-                                }));
-                                return; // Data filled, exit early
+                if (challanRes && challanRes.ok) {
+                    const challanData = await challanRes.json();
+                    const challanMake = (challanData.details?.make || '').toUpperCase();
+                    const challanModel = challanData.details?.model || '';
+                    const frameNo = challanData.engine?.frameNo || '';
+                    const detectedType = challanMake === 'BAJAJ' ? 'NORMAL' : 'TYPE2';
+
+                    let unitData = null;
+                    if (frameNo) {
+                        const unitRes = await fetch(`${API_URL}/stocks/chassis/${encodeURIComponent(frameNo)}`, { headers: { 'Authorization': token } });
+                        if (unitRes.ok) {
+                            unitData = await unitRes.json();
+                        }
+                    }
+
+                    const stockPrice = unitData ? (Number(unitData.purchaseRate) || Number(unitData.exShowroom) || 0) : null;
+                    const resolvedModelName = unitData?.modelId?.name || challanModel || '';
+
+                    setVehicleMeta({
+                        chassisNo: frameNo,
+                        motorNo: unitData?.motorNo || challanData.engine?.motorNo || '',
+                        color: unitData?.color || challanData.details?.color || '',
+                        batteryNo: unitData?.batteryNo || challanData.registration?.batteryNo || '',
+                        stockPurchaseRate: stockPrice
+                    });
+
+                    // Auto-fill when creating a new Agreement
+                    if (!isEditing) {
+                        const dtoPlace = ['PATNA', 'MUZAFFARPUR', 'SARAN'].includes((challanData.details?.dto || '').toUpperCase())
+                            ? challanData.details.dto.toUpperCase()
+                            : 'PATNA';
+                        const resolvedType = initialData?.agreementType || detectedType;
+                        setFormData(prev => ({
+                            ...prev,
+                            agreementType: resolvedType,
+                            dto: { ...prev.dto, place: dtoPlace },
+                            model: {
+                                ...prev.model,
+                                name: resolvedModelName || prev.model.name,
+                                exShowroom: resolvedType === 'TYPE2' && stockPrice !== null ? String(stockPrice) : prev.model.exShowroom
                             }
-                        }
-                        
-                        // Fallback: Just set the model name from Challan if no chassis found
-                        if (challanData.details?.model) {
-                            setFormData(prev => ({
-                                ...prev,
-                                model: { ...prev.model, name: challanData.details.model }
-                            }));
-                        }
+                        }));
+                    } else if (initialData?.agreementType === 'TYPE2' && stockPrice !== null && (!initialData?.model?.exShowroom || Number(initialData.model.exShowroom) === 0)) {
+                        setFormData(prev => ({
+                            ...prev,
+                            model: { ...prev.model, exShowroom: String(stockPrice), name: prev.model.name || resolvedModelName }
+                        }));
                     }
                 }
             } catch (error) {
                 console.error("Error fetching data for agreement:", error);
+            } finally {
+                setDataLoading(false);
             }
         };
 
         fetchData();
-    }, [customer, initialData]);
+    }, [customer, initialData, isEditing]);
    
     const handleDeepChange = (section, field, value) => {
       setFormData(prev => ({
@@ -735,7 +938,6 @@ const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
       }));
     };
     
-    // Simple state change for root level
     const handleChange = (field, value) => {
       setFormData(prev => ({ 
           ...prev, 
@@ -743,7 +945,7 @@ const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
       }));
     };
 
-    // MASTER CALCULATION HOOK
+    // MASTER CALCULATION HOOK (DTO never participates in profit/cost/dues)
     useEffect(() => {
         const safe = (val) => parseFloat(val) || 0;
         
@@ -757,21 +959,18 @@ const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
         const loanAmt = safe(formData.loan.amount);
         const brokerAmt = safe(formData.broker.amount);
         const otherAmt = safe(formData.other.amount);
-        const landingPrice = safe(formData.model.landingPrice);
 
         let onRoadPrice, netProfit, magadhMargin;
 
         // 1. Magadh Margin (Auto)
-        // For Bajaj (NORMAL): (Ex-Showroom + RTO + Insurance + Permit + BPF) - Loan Amt - Discount
-        // For EV (TYPE2): same formula but without subtracting discount
         const magadhMarginVal = formData.agreementType === 'TYPE2'
             ? (exShowroom + rto + insurance + permit + bankFee - loanAmt)
             : (exShowroom + rto + insurance + permit + bankFee - loanAmt - discount);
         magadhMargin = magadhMarginVal.toFixed(2);
 
-        // 2. DTO Total
+        // 2. DTO Total (purely sum of DTO breakup fields — records only)
         const dtoTotalVal = safe(formData.dto.registration) + safe(formData.dto.onlinePayment) + safe(formData.dto.permit);
-        const dtoTotal = formData.agreementType === 'TYPE2' ? '0.00' : dtoTotalVal.toFixed(2); 
+        const dtoTotal = dtoTotalVal.toFixed(2);
         
         // 3. Customer Down Payment & Paid Amount
         const downPayment = safe(formData.payment.downPayment);
@@ -783,7 +982,7 @@ const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
         // 5. Deal Commission
         const dealCommission = safe(formData.dse.commission);
 
-        // 6. On Road & Net Profit
+        // 6. On Road & Net Profit (DTO Total NEVER participates)
         if (formData.agreementType === 'TYPE2') {
             const costPrice = insurance + registration + exShowroom;
             const sellingPrice = safe(formData.model.sellingPrice);
@@ -791,7 +990,7 @@ const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
             netProfit = (sellingPrice - costPrice - bankFee - brokerAmt - otherAmt).toFixed(2);
         } else {
             onRoadPrice = (exShowroom + insurance + rto + permit - discount).toFixed(2);
-            netProfit = (downPayment - safe(magadhMargin) - safe(dtoTotal) + dealCommission).toFixed(2);
+            netProfit = (downPayment - safe(magadhMargin) + dealCommission).toFixed(2);
         }
         
         // 7. TDS and Final Net Profit
@@ -799,10 +998,9 @@ const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
         const finalNetProfit = (safe(netProfit) - safe(tds)).toFixed(2);
         
         // Calculate Collections Made (Initial Dues - Initial Net Dues)
-        const collectionsMade = initialData ? (safe(initialData?.payment?.dues) - safe(initialData?.payment?.netDues)) : 0;
+        const collectionsMade = isEditing ? (safe(initialData?.payment?.dues) - safe(initialData?.payment?.netDues)) : 0;
         const newNetDues = Math.max(0, safe(dues) - collectionsMade).toFixed(2);
 
-        // Update State
         const needsUpdate = (
             formData.model.onRoadPrice !== onRoadPrice ||
             formData.magadhMargin !== magadhMargin ||
@@ -834,37 +1032,27 @@ const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
         formData.loan.processingFee, formData.loan.amount,
         formData.payment.downPayment, formData.payment.paidAmount,
         formData.dse.commission, formData.agreementType, formData.model.sellingPrice,
-        formData.broker.amount, formData.other.amount, formData.model.landingPrice
+        formData.broker.amount, formData.other.amount, isEditing, initialData
     ]);
 
-    // Handle Model Selection Sync
-    const onModelSelect = (modelName) => {
-        // Find metadata from available inventory
-        const selectedModel = stocks.find(s => s.modelName === modelName);
-        
-        if (selectedModel && selectedModel.pricing) {
-            setFormData(prev => ({
-                ...prev,
-                model: {
-                    ...prev.model,
-                    name: modelName,
-                    landingPrice: (selectedModel.purchaseRate || 0).toString()
-                }
-            }));
-        } else {
-            // Default 0 if no stock found for this model
-            setFormData(prev => ({
-                ...prev,
-                model: {
-                    ...prev.model,
-                    name: modelName,
-                    exShowroom: '0', insurance: '0', rto: '0', permit: '0', discount: '0', sellingPrice: '0.00'
-                }
-            }));
-        }
-    };
+    const isEV = formData.agreementType === 'TYPE2';
+    const bajajCatalogModels = useMemo(() => stocks.filter(s => s.brand === 'BAJAJ'), [stocks]);
+
+    const regOrRtoValue = parseFloat(isEV ? formData.model.registration : formData.model.rto) || 0;
+    const dtoTotalValue = parseFloat(formData.dto.total) || 0;
+    const hasDtoBreakup = Boolean(
+        String(formData.dto.registration || '').trim() ||
+        String(formData.dto.permit || '').trim() ||
+        String(formData.dto.onlinePayment || '').trim()
+    );
+    const dtoMatchesTarget = Math.abs(dtoTotalValue - regOrRtoValue) < 0.01;
    
     const handleSubmit = async () => {
+      if (hasDtoBreakup && !dtoMatchesTarget) {
+          alert(`DTO Total (₹${dtoTotalValue.toFixed(2)}) must match ${isEV ? 'Registration' : 'RTO'} (₹${regOrRtoValue.toFixed(2)}). Please adjust before saving.`);
+          return;
+      }
+
       setLoading(true);
       try {
         const token = localStorage.getItem('token');
@@ -872,14 +1060,14 @@ const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
         let method = 'POST';
         let payload = { ...formData, customerId: customer.originalId };
    
-        if (initialData && initialData._id) {
+        if (isEditing) {
             url = `${API_URL}/agreement/${initialData._id}`;
             method = 'PUT';
             payload = formData;
         }
    
         const res = await fetch(url, {
-          method: method,
+          method,
           headers: { 'Content-Type': 'application/json', 'Authorization': token },
           body: JSON.stringify(payload)
         });
@@ -894,20 +1082,62 @@ const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
       finally { setLoading(false); }
     };
 
+    const handleRollback = async () => {
+      if (!isEditing) return;
+      if (!window.confirm(`Rollback & delete Agreement #${formData.agreementId || ''}?\n\nThis will delete linked Dues collections & Ledger entries and move ${customer?.name} back to Pending Agreement.`)) {
+        return;
+      }
+      setRollingBack(true);
+      try {
+        const token = localStorage.getItem('token');
+        const res = await fetch(`${API_URL}/agreement/${initialData._id}`, {
+          method: 'DELETE',
+          headers: { Authorization: token }
+        });
+        if (res.ok) {
+          if (onRollback) onRollback();
+          else onSuccess();
+        } else {
+          const err = await res.json().catch(() => ({}));
+          alert(err.message || err.error || 'Failed to rollback agreement');
+        }
+      } catch (err) {
+        console.error(err);
+        alert('Network error rolling back agreement');
+      } finally {
+        setRollingBack(false);
+      }
+    };
+
     return (
       <div className="animate-in zoom-in-95 duration-300 flex flex-col pb-8 h-full">
-        <div className="flex items-center justify-between mb-4 shrink-0">
-          <div className="flex items-center gap-4">
-              <button onClick={onBack} className="group flex items-center gap-2 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4 shrink-0">
+          <div className="flex items-center gap-3">
+              <button onClick={onBack} className="group flex items-center gap-2 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors cursor-pointer">
                  <div className="p-1.5 rounded-lg bg-white border border-gray-200 group-hover:bg-gray-50 transition-colors"><ArrowLeft className="h-3.5 w-3.5" /></div>
                  <span>Cancel</span>
               </button>
               <div className="h-4 w-px bg-gray-300"></div>
-              <span className="text-xs font-bold text-slate-700">{initialData ? 'Editing' : 'Creating'} Agreement for: <span className="text-slate-900">{customer?.name}</span></span>
+              <span className="text-xs font-bold text-slate-700">{isEditing ? 'Editing' : 'Creating'} Agreement for: <span className="text-slate-900">{customer?.name}</span></span>
+              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${isEV ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-indigo-50 text-indigo-700 border border-indigo-200'}`}>
+                  {isEV ? 'EV (Rajhans)' : 'Bajaj'}
+              </span>
           </div>
-          <button onClick={handleSubmit} disabled={loading} className={`px-6 py-2 rounded-lg text-xs font-bold text-white shadow-md hover:shadow-lg hover:-translate-y-0.5 transition-all flex items-center gap-2 ${theme.primary} ${loading ? 'opacity-50' : ''}`}>
-             {loading ? 'Processing...' : <><Save className="h-3.5 w-3.5" /> {initialData ? 'Update Agreement' : 'Save Agreement'}</>}
-          </button>
+          <div className="flex items-center gap-2">
+              {isEditing && (
+                  <button
+                      type="button"
+                      onClick={handleRollback}
+                      disabled={rollingBack}
+                      className="px-4 py-2 rounded-lg text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 hover:bg-rose-100 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                      <RotateCcw className="h-3.5 w-3.5" /> {rollingBack ? 'Rolling back...' : 'Rollback Agreement'}
+                  </button>
+              )}
+              <button onClick={handleSubmit} disabled={loading || dataLoading} className={`px-6 py-2 rounded-lg text-xs font-bold text-white shadow-md hover:shadow-lg hover:-translate-y-0.5 transition-all flex items-center gap-2 cursor-pointer ${theme.primary} ${(loading || dataLoading) ? 'opacity-50' : ''}`}>
+                 {loading ? 'Processing...' : <><Save className="h-3.5 w-3.5" /> {isEditing ? 'Update Agreement' : 'Save Agreement'}</>}
+              </button>
+          </div>
         </div>
    
         <div className="bg-white border border-gray-200 rounded-2xl shadow-lg overflow-hidden flex flex-col md:flex-row flex-1 min-h-0">
@@ -917,26 +1147,110 @@ const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
                   <div className="flex items-center justify-between mb-6">
                      <div className="h-10 w-10 bg-white/20 backdrop-blur-md rounded-xl flex items-center justify-center border border-white/30 shadow-lg"><ScrollText className="h-5 w-5" /></div>
                   </div>
-                  <h1 className="text-xl font-bold tracking-tight mb-2">Agreement</h1>
-                  <p className="text-blue-50/90 text-xs font-medium leading-relaxed">Enter financial, broker, and vehicle details to generate the legal contract.</p>
+                  <h1 className="text-xl font-bold tracking-tight mb-2">{isEV ? 'EV Agreement' : 'Bajaj Agreement'}</h1>
+                  <p className="text-blue-50/90 text-xs font-medium leading-relaxed">
+                      {isEV
+                          ? 'Auto-matched from EV Challan. Chassis, locked model & Stock Ex-Showroom sync automatically.'
+                          : 'Bajaj contract using Bajaj catalog models, Permit/Charging Unit & RTO tracking.'}
+                  </p>
               </div>
            </div>
    
            <div className="flex-1 bg-slate-50/50 overflow-y-auto">
               <form className="p-6 md:p-8 space-y-8" onSubmit={e => e.preventDefault()}>
+                  {dataLoading && (
+                      <div className="px-4 py-3 rounded-xl bg-white border border-slate-200 flex items-center gap-3 text-xs font-bold text-slate-500">
+                          <RefreshCw className="h-4 w-4 animate-spin text-slate-400" />
+                          <span>Loading Challan, Stock pricing &amp; catalog models...</span>
+                      </div>
+                  )}
+
+                  {/* TOP CHASSIS & VEHICLE STRIP (Always on top for EV, also shown for Bajaj if present) */}
+                  {(isEV || vehicleMeta.chassisNo) && (
+                      <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 shadow-sm">
+                          <div className="flex items-center gap-3">
+                              <div className="h-10 w-10 rounded-xl bg-white/10 flex items-center justify-center">
+                                  <Fingerprint className="h-5 w-5 text-emerald-400" />
+                              </div>
+                              <div>
+                                  <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Chassis No. (From Challan)</span>
+                                  <span className="text-base font-mono font-black tracking-wide">{vehicleMeta.chassisNo || 'NOT SET IN CHALLAN'}</span>
+                              </div>
+                          </div>
+                          <div className="flex flex-wrap gap-4 text-xs">
+                              {vehicleMeta.motorNo && (
+                                  <div>
+                                      <span className="block text-[9px] font-bold uppercase text-slate-400">Motor No</span>
+                                      <span className="font-mono font-bold text-slate-200">{vehicleMeta.motorNo}</span>
+                                  </div>
+                              )}
+                              {vehicleMeta.color && (
+                                  <div>
+                                      <span className="block text-[9px] font-bold uppercase text-slate-400">Color</span>
+                                      <span className="font-bold text-slate-200">{vehicleMeta.color}</span>
+                                  </div>
+                              )}
+                              {isEV && vehicleMeta.stockPurchaseRate !== null && (
+                                  <div>
+                                      <span className="block text-[9px] font-bold uppercase text-emerald-400">Stock Ex-Showroom</span>
+                                      <span className="font-mono font-black text-emerald-300">₹{vehicleMeta.stockPurchaseRate.toLocaleString('en-IN')}</span>
+                                  </div>
+                              )}
+                          </div>
+                      </div>
+                  )}
+
                   <div>
                       <h3 className="text-xs font-extrabold text-slate-800 uppercase mb-4 flex items-center gap-2"><Car className="h-4 w-4 text-slate-400" /> Agreement & Model Details</h3>
                       <div className="bg-white p-5 rounded-xl border border-gray-100 shadow-sm grid grid-cols-1 md:grid-cols-3 gap-5">
                           <div className="md:col-span-3">
                               <Input label="Agreement ID" value={formData.agreementId} onChange={v => handleChange('agreementId', v)} prefix="#" theme={theme} />
-                              {!initialData && <p className="text-[10px] text-slate-400 mt-1 font-bold italic">* Leave blank for auto-generation (Starts from 1001)</p>}
+                              {!isEditing && <p className="text-[10px] text-slate-400 mt-1 font-bold italic">* Leave blank for auto-generation (Starts from 1001)</p>}
                           </div>
                           <div className="md:col-span-3 h-px bg-slate-100 my-1"></div>
-                          <div><label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">Model</label><select value={formData.model.name} onChange={e => onModelSelect(e.target.value)} className={`w-full px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-bold text-slate-700 outline-none focus:border-transparent focus:ring-1 ${theme.ring}`}><option value="">Select Model</option>{stocks.map(s => <option key={s._id} value={s.modelName}>{s.modelName}</option>)}</select></div>
-                          <Input label="Ex-Showroom" value={formData.model.exShowroom} onChange={v => handleDeepChange('model', 'exShowroom', v)} theme={theme} />
+
+                          {/* MODEL: Locked Read-Only for EV; Bajaj Catalog Select Only for Bajaj */}
+                          <div>
+                              <label className="text-[10px] font-bold text-slate-500 uppercase mb-1 flex items-center justify-between">
+                                  <span>Model</span>
+                                  {isEV && <span className="text-[9px] text-emerald-600 flex items-center gap-1"><Lock className="h-2.5 w-2.5" /> Auto-Locked</span>}
+                              </label>
+                              {isEV ? (
+                                  <div className="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-lg text-xs font-black text-slate-800 flex items-center justify-between">
+                                      <span>{formData.model.name || 'N/A'}</span>
+                                      <Lock className="h-3.5 w-3.5 text-slate-400" />
+                                  </div>
+                              ) : (
+                                  <div>
+                                      <select
+                                          value={formData.model.name}
+                                          onChange={e => handleDeepChange('model', 'name', e.target.value)}
+                                          className={`w-full px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-bold text-slate-700 outline-none focus:border-transparent focus:ring-1 ${theme.ring}`}
+                                      >
+                                          <option value="">Select Bajaj Model</option>
+                                          {formData.model.name && !bajajCatalogModels.some(m => m.modelName.toUpperCase() === formData.model.name.toUpperCase()) && (
+                                              <option value={formData.model.name}>{formData.model.name}</option>
+                                          )}
+                                          {bajajCatalogModels.map(s => (
+                                              <option key={s._id} value={s.modelName}>{s.modelName}</option>
+                                          ))}
+                                      </select>
+                                      {bajajCatalogModels.length === 0 && (
+                                          <p className="text-[10px] text-amber-600 mt-1 font-bold">Add Bajaj models in Stock &amp; Pricing → Bajaj Models.</p>
+                                      )}
+                                  </div>
+                              )}
+                          </div>
+
+                          <Input
+                              label={isEV && vehicleMeta.stockPurchaseRate !== null ? 'Ex-Showroom (From Stock)' : 'Ex-Showroom'}
+                              value={formData.model.exShowroom}
+                              onChange={v => handleDeepChange('model', 'exShowroom', v)}
+                              theme={theme}
+                          />
                           <Input label="Insurance" value={formData.model.insurance} onChange={v => handleDeepChange('model', 'insurance', v)} theme={theme} />
                           
-                          {formData.agreementType === 'TYPE2' ? (
+                          {isEV ? (
                                <>
                                    <Input label="Registration" value={formData.model.registration} onChange={v => handleDeepChange('model', 'registration', v)} theme={theme} />
                                    <div className="md:col-span-1">
@@ -948,13 +1262,12 @@ const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
                           ) : (
                                <>
                                   <Input label="RTO" value={formData.model.rto} onChange={v => handleDeepChange('model', 'rto', v)} theme={theme} />
-                                  <Input label="Permit" value={formData.model.permit} onChange={v => handleDeepChange('model', 'permit', v)} theme={theme} />
+                                  <Input label="Permit / Charging Unit" value={formData.model.permit} onChange={v => handleDeepChange('model', 'permit', v)} theme={theme} />
                                   <Input label="Discount" value={formData.model.discount} onChange={v => handleDeepChange('model', 'discount', v)} theme={theme} />
                                   <div className="md:col-span-1">
                                       <label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">On Road Price (Auto)</label>
                                       <div className="px-3 py-2 bg-slate-100 border border-gray-200 rounded-lg text-xs font-black text-slate-900">{formData.model.onRoadPrice}</div>
                                   </div>
-                                  <Input label="Landing Cost (Ex-Showroom + Taxes)" value={formData.model.landingPrice} onChange={v => handleDeepChange('model', 'landingPrice', v)} theme={theme} />
                                </>
                           )}
                       </div>
@@ -972,7 +1285,23 @@ const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
                         </div>
                       </div>
                       <div>
-                        <h3 className="text-xs font-extrabold text-slate-800 uppercase mb-4 flex items-center gap-2"><MapPin className="h-4 w-4 text-slate-400" /> DTO Details</h3>
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                            <h3 className="text-xs font-extrabold text-slate-800 uppercase flex items-center gap-2">
+                                <MapPin className="h-4 w-4 text-slate-400" /> DTO Details
+                                <span className="text-[10px] font-bold text-slate-400 normal-case">(Records only · no profit effect)</span>
+                            </h3>
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                dtoMatchesTarget
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : hasDtoBreakup
+                                        ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                        : 'bg-amber-50 text-amber-700 border border-amber-200'
+                            }`}>
+                                {dtoMatchesTarget
+                                    ? `Matches ${isEV ? 'Registration' : 'RTO'} ✓`
+                                    : `Mismatch: ${isEV ? 'Reg' : 'RTO'} ₹${regOrRtoValue.toFixed(0)} vs DTO ₹${dtoTotalValue.toFixed(0)}`}
+                            </span>
+                        </div>
                         <div className="bg-white p-5 rounded-xl border border-gray-100 shadow-sm space-y-4">
                             <div className="grid grid-cols-2 gap-4">
                                 <div><label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">DTO Place</label><select value={formData.dto.place} onChange={e => handleDeepChange('dto', 'place', e.target.value)} className={`w-full px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-bold text-slate-700 outline-none focus:border-transparent focus:ring-1 ${theme.ring}`}><option>PATNA</option><option>MUZAFFARPUR</option><option>SARAN</option></select></div>
@@ -982,13 +1311,22 @@ const AgreementForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
                                 <Input label="DTO Permit" value={formData.dto.permit} onChange={v => handleDeepChange('dto', 'permit', v)} theme={theme} />
                                 <Input label="DTO Online Payment" value={formData.dto.onlinePayment} onChange={v => handleDeepChange('dto', 'onlinePayment', v)} theme={theme} />
                             </div>
-                            <div className="grid grid-cols-2 gap-4">
-                                <div className="space-y-1">
-                                    <label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">DTO Total</label>
-                                    <div className="px-3 py-2 bg-slate-100 border border-gray-200 rounded-lg text-xs font-black text-slate-900 h-9 flex items-center">
+                            <div className="flex items-end justify-between gap-4">
+                                <div className="flex-1 space-y-1">
+                                    <label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">DTO Total (Auto)</label>
+                                    <div className={`px-3 py-2 border rounded-lg text-xs font-black h-9 flex items-center ${dtoMatchesTarget ? 'bg-emerald-50/60 border-emerald-200 text-emerald-800' : 'bg-slate-100 border-gray-200 text-slate-900'}`}>
                                         {formData.dto.total}
                                     </div>
                                 </div>
+                                {!dtoMatchesTarget && dtoTotalValue > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => handleDeepChange('model', isEV ? 'registration' : 'rto', String(dtoTotalValue))}
+                                        className="h-9 px-3 rounded-lg bg-slate-900 text-white text-[10px] font-bold hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                                    >
+                                        Match {isEV ? 'Reg' : 'RTO'} = ₹{dtoTotalValue}
+                                    </button>
+                                )}
                             </div>
                         </div>
                       </div>
@@ -1184,30 +1522,39 @@ const AddRecord = ({ theme, onBack, onSuccess }) => {
 // ==========================================
 // 6. COMPONENT: CHALLAN FORM (Create & Edit)
 // ==========================================
-const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
+const ChallanForm = ({ theme, onBack, customer, onSuccess, onRollback, initialData }) => {
+  const isEditing = Boolean(initialData && initialData._id);
+  const initialIsBajaj = isEditing
+    ? ((initialData.details?.make || '').toUpperCase() === 'BAJAJ')
+    : (initialData?.initialMode === 'bajaj');
+
   const [loading, setLoading] = useState(false);
+  const [stockLoading, setStockLoading] = useState(true);
+  const [rollingBack, setRollingBack] = useState(false);
   const [stocks, setStocks] = useState([]);
   const [availableColors, setAvailableColors] = useState([]); 
+  const [availableStocks, setAvailableStocks] = useState([]);
+  const [isBajaj, setIsBajaj] = useState(initialIsBajaj);
+  const [autoFillModel, setAutoFillModel] = useState(isEditing ? (initialData.details?.model || '') : '');
+  const [selectedStockId, setSelectedStockId] = useState('');
   
   // Initialize State
-  const [formData, setFormData] = useState(initialData || {
+  const [formData, setFormData] = useState(isEditing ? initialData : {
     details: { 
         challanNo: '', 
         challanDate: new Date().toISOString().split('T')[0], 
         model: '', 
-        dto: '', 
-        make: 'RAJHANS', 
+        dto: 'PATNA', 
+        make: initialIsBajaj ? 'BAJAJ' : 'RAJHANS', 
         color: '',
         variant: '',
         voltage: ''
     },
     registration: { productNo: '', bookNo: '', keyNo: '', batteryNo: '', batteryCompany: '', chargerNo: '', chargerCompany: '' },
-    engine: { frameNo: '', engineNo: '', cylinderNo: '', motorNo: '' },
+    engine: { frameNo: '', engineNo: initialIsBajaj ? '' : 'NA', cylinderNo: initialIsBajaj ? '' : 'NA', motorNo: '' },
     ids: { aadhar: '', pan: '' },
     checklist: []
   });
-  const [availableStocks, setAvailableStocks] = useState([]);
-  const [isBajaj, setIsBajaj] = useState(initialData?.details?.model === 'BAJAJ' || initialData?.details?.make === 'BAJAJ' || false);
 
   // Full Checklist
   const fullChecklistItems = [
@@ -1223,56 +1570,76 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
 
   const checklistItems = isBajaj ? bajajChecklistItems : fullChecklistItems;
 
-  const handleBajajToggle = (checked) => {
-      setIsBajaj(checked);
-      if (checked) {
+  const evCatalogModels = useMemo(() => stocks.filter(s => (s.brand || 'EV') !== 'BAJAJ'), [stocks]);
+  const bajajCatalogModels = useMemo(() => stocks.filter(s => s.brand === 'BAJAJ'), [stocks]);
+
+  const filteredChassisOptions = useMemo(() => {
+    if (!autoFillModel) return [];
+    return availableStocks.filter(
+      (st) => (st.modelId?.name || '').toUpperCase() === autoFillModel.toUpperCase()
+    );
+  }, [availableStocks, autoFillModel]);
+
+  const handleSwitchType = (targetBajaj) => {
+      setIsBajaj(targetBajaj);
+      setSelectedStockId('');
+      setAutoFillModel('');
+      if (targetBajaj) {
+          const firstBajaj = bajajCatalogModels[0]?.modelName || '';
           setFormData(prev => ({
               ...prev,
-              details: { ...prev.details, model: 'BAJAJ', make: 'BAJAJ' },
+              details: { ...prev.details, model: firstBajaj, make: 'BAJAJ' },
               checklist: []
           }));
-          setAvailableColors([]); 
+          setAvailableColors([]);
       } else {
+          const firstEv = evCatalogModels[0]?.modelName || '';
+          const firstEvStock = evCatalogModels[0];
           setFormData(prev => ({
               ...prev,
-              details: { ...prev.details, model: '', make: 'RAJHANS' },
+              details: { ...prev.details, model: firstEv, make: 'RAJHANS', color: firstEvStock?.colors?.[0] || '' },
+              engine: { ...prev.engine, engineNo: prev.engine.engineNo || 'NA', cylinderNo: prev.engine.cylinderNo || 'NA' },
               checklist: []
           }));
+          setAvailableColors(firstEvStock?.colors || []);
       }
   };
 
   // Fetch stocks on mount
   useEffect(() => {
     const fetchStocks = async () => {
+        setStockLoading(true);
         try {
             const token = localStorage.getItem('token');
-            const res = await fetch(`${API_URL}/inventory`, { headers: { 'Authorization': token } });
-            if (res.ok) {
-                const data = await res.json();
+            const [invRes, availRes] = await Promise.all([
+                fetch(`${API_URL}/inventory`, { headers: { 'Authorization': token } }),
+                fetch(`${API_URL}/available-stocks`, { headers: { 'Authorization': token } })
+            ]);
+            if (invRes.ok) {
+                const data = await invRes.json();
                 setStocks(data);
-                // Set initial model if not set and stocks exist (Only in Create Mode)
-                if (!initialData && !formData.details.model && data.length > 0) {
-                    handleModelChange(data[0].modelName, data);
-                } else if (initialData && initialData.details.model) {
+                if (isEditing && initialData.details?.model) {
                     const selectedStock = data.find(s => s.modelName === initialData.details.model);
-                    if (selectedStock && selectedStock.colors) {
+                    if (selectedStock?.colors) {
                         setAvailableColors(selectedStock.colors);
+                    }
+                } else if (!isEditing && !initialIsBajaj) {
+                    const firstEv = data.find(s => (s.brand || 'EV') !== 'BAJAJ');
+                    if (firstEv) {
+                        setAvailableColors(firstEv.colors || []);
                     }
                 }
             }
 
-            // Fetch available specific stocks for linking
-            const availRes = await fetch(`${API_URL}/available-stocks`, { headers: { 'Authorization': token } });
             if (availRes.ok) {
-                const availData = await availRes.json();
-                setAvailableStocks(availData);
+                setAvailableStocks(await availRes.json());
             }
         } catch (e) { console.error("Failed to fetch stocks", e); }
+        finally { setStockLoading(false); }
     };
     fetchStocks();
-  }, []);
+  }, [isEditing, initialData, initialIsBajaj]);
 
-  // UPDATED: Forces Uppercase on all text inputs
   const handleDeepChange = (section, field, value) => {
     setFormData(prev => ({
       ...prev,
@@ -1293,28 +1660,38 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
           details: { 
               ...prev.details, 
               model: modelName,
-              color: colors.length > 0 ? colors[0] : '' 
+              color: colors.length > 0 ? colors[0] : prev.details.color 
           }
       }));
   };
 
+  const handleAutoFillModelSelect = (modelName) => {
+      setAutoFillModel(modelName);
+      setSelectedStockId('');
+      if (modelName) {
+          handleModelChange(modelName);
+      }
+  };
+
   const handleSelectStock = (stockId) => {
+      setSelectedStockId(stockId);
       const selected = availableStocks.find(s => s._id === stockId);
       if (!selected) return;
       
-      const modelName = selected.modelId?.name || '';
+      const modelName = selected.modelId?.name || autoFillModel || '';
       const colors = stocks.find(s => s.modelName === modelName)?.colors || [];
       setAvailableColors(colors);
+      const cleanVoltage = String(selected.voltage || '').replace(/v$/i, '').trim();
 
-      // Auto-fill fields
       setFormData(prev => ({
           ...prev,
           details: {
               ...prev.details,
               model: modelName,
+              make: 'RAJHANS',
               color: selected.color || '',
               variant: selected.variant || 'Lead Acid',
-              voltage: selected.voltage || '48V',
+              voltage: cleanVoltage || '',
           },
           registration: {
               ...prev.registration,
@@ -1340,6 +1717,41 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
     });
   };
 
+  const allChecklistSelected = checklistItems.length > 0 && checklistItems.every(item => formData.checklist.includes(item));
+  const handleToggleAllChecklist = () => {
+      setFormData(prev => ({
+          ...prev,
+          checklist: allChecklistSelected ? [] : [...checklistItems]
+      }));
+  };
+
+  const handleFillNA = () => {
+      setFormData(prev => ({
+          ...prev,
+          details: {
+              ...prev.details,
+              variant: prev.details.variant || 'NA',
+              voltage: prev.details.voltage || 'NA',
+              color: prev.details.color || 'NA',
+          },
+          registration: {
+              productNo: prev.registration.productNo || '2026',
+              bookNo: prev.registration.bookNo || 'NEW',
+              keyNo: prev.registration.keyNo || 'NA',
+              batteryNo: prev.registration.batteryNo || 'NA',
+              batteryCompany: prev.registration.batteryCompany || 'NA',
+              chargerNo: prev.registration.chargerNo || 'NA',
+              chargerCompany: prev.registration.chargerCompany || 'NA',
+          },
+          engine: {
+              frameNo: prev.engine.frameNo || 'NA',
+              engineNo: prev.engine.engineNo || 'NA',
+              cylinderNo: prev.engine.cylinderNo || 'NA',
+              motorNo: prev.engine.motorNo || 'NA',
+          }
+      }));
+  };
+
   const isFormValid = () => {
       const details = formData.details;
       if (!details.challanDate || !details.model || !details.dto || !details.make || !details.color) return false;
@@ -1355,7 +1767,7 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
 
   const handleSubmit = async () => {
     if (!isFormValid()) {
-        alert("All fields are mandatory (except Checklist). Please fill in all details.");
+        alert("Please fill in all required details (you can use 'Fill Blanks as NA' for fields not applicable).");
         return;
     }
 
@@ -1366,14 +1778,14 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
       let method = 'POST';
       let payload = { ...formData, customerId: customer.originalId }; 
 
-      if (initialData && initialData._id) {
+      if (isEditing) {
           url = `${API_URL}/challan/${initialData._id}`;
           method = 'PUT';
           payload = formData;
       }
 
       const res = await fetch(url, {
-        method: method,
+        method,
         headers: { 'Content-Type': 'application/json', 'Authorization': token },
         body: JSON.stringify(payload)
       });
@@ -1384,25 +1796,84 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
     finally { setLoading(false); }
   };
 
+  const handleRollback = async () => {
+    if (!isEditing) return;
+    if (!window.confirm(`Rollback & delete Challan #${formData.details?.challanNo || ''}?\n\nThis restores Chassis "${formData.engine?.frameNo || 'N/A'}" back to Available Stock and deletes any linked Agreement & Dues collections.`)) {
+      return;
+    }
+    setRollingBack(true);
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(`${API_URL}/challan/${initialData._id}`, {
+        method: 'DELETE',
+        headers: { Authorization: token }
+      });
+      if (res.ok) {
+        if (onRollback) onRollback();
+        else onSuccess();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.message || err.error || 'Failed to rollback challan');
+      }
+    } catch (err) {
+      console.error(err);
+      alert('Network error rolling back challan');
+    } finally {
+      setRollingBack(false);
+    }
+  };
+
   return (
     <div className="animate-in zoom-in-95 duration-300 flex flex-col pb-8 h-full">
       {/* Action Bar */}
-      <div className="flex items-center justify-between mb-4 shrink-0">
-        <div className="flex items-center gap-4">
-            <button onClick={onBack} className="group flex items-center gap-2 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4 shrink-0">
+        <div className="flex items-center gap-3">
+            <button onClick={onBack} className="group flex items-center gap-2 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors cursor-pointer">
             <div className="p-1.5 rounded-lg bg-white border border-gray-200 group-hover:bg-gray-50 transition-colors"><ArrowLeft className="h-3.5 w-3.5" /></div>
             <span>Cancel</span>
             </button>
             <div className="h-4 w-px bg-gray-300"></div>
-            <span className="text-xs font-bold text-slate-700">{initialData ? 'Editing' : 'Creating'} Challan for: <span className="text-slate-900">{customer?.name}</span></span>
+            <span className="text-xs font-bold text-slate-700">{isEditing ? 'Editing' : 'Creating'} Challan for: <span className="text-slate-900">{customer?.name}</span></span>
+            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${isBajaj ? 'bg-indigo-50 text-indigo-700 border border-indigo-200' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}`}>
+                {isBajaj ? 'Bajaj Challan' : 'EV Challan (Rajhans)'}
+            </span>
         </div>
-        <button 
-            onClick={handleSubmit} 
-            disabled={loading}
-            className={`px-6 py-2 rounded-lg text-xs font-bold text-white shadow-md hover:shadow-lg hover:-translate-y-0.5 transition-all flex items-center gap-2 ${theme.primary} ${loading ? 'opacity-50' : ''}`}
-        >
-           {loading ? 'Processing...' : <><Save className="h-3.5 w-3.5" /> {initialData ? 'Update' : 'Save'} Challan</>}
-        </button>
+        <div className="flex items-center gap-2">
+            {!isEditing && (
+                <button
+                    type="button"
+                    onClick={() => handleSwitchType(!isBajaj)}
+                    className="px-3 py-2 rounded-lg text-[11px] font-bold text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                >
+                    Switch to {isBajaj ? 'EV Challan' : 'Bajaj Challan'}
+                </button>
+            )}
+            <button
+                type="button"
+                onClick={handleFillNA}
+                className="px-3 py-2 rounded-lg text-[11px] font-bold text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                title="Fill empty optional/missing fields with NA"
+            >
+                Fill Blanks as NA
+            </button>
+            {isEditing && (
+                <button
+                    type="button"
+                    onClick={handleRollback}
+                    disabled={rollingBack}
+                    className="px-3 py-2 rounded-lg text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 hover:bg-rose-100 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                    <RotateCcw className="h-3.5 w-3.5" /> {rollingBack ? 'Rolling back...' : 'Rollback'}
+                </button>
+            )}
+            <button 
+                onClick={handleSubmit} 
+                disabled={loading}
+                className={`px-6 py-2 rounded-lg text-xs font-bold text-white shadow-md hover:shadow-lg hover:-translate-y-0.5 transition-all flex items-center gap-2 cursor-pointer ${theme.primary} ${loading ? 'opacity-50' : ''}`}
+            >
+               {loading ? 'Processing...' : <><Save className="h-3.5 w-3.5" /> {isEditing ? 'Update' : 'Save'} Challan</>}
+            </button>
+        </div>
       </div>
 
       <div className="bg-white border border-gray-200 rounded-2xl shadow-lg overflow-hidden flex flex-col md:flex-row flex-1 min-h-0">
@@ -1414,8 +1885,12 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
                 <div className="flex items-center justify-between mb-6">
                    <div className="h-10 w-10 bg-white/20 backdrop-blur-md rounded-xl flex items-center justify-center border border-white/30 shadow-lg"><Truck className="h-5 w-5" /></div>
                 </div>
-                <h1 className="text-2xl font-bold tracking-tight mb-2">{initialData ? 'Edit Details' : 'Generate Challan'}</h1>
-                <p className="text-blue-50/90 text-xs font-medium leading-relaxed">{initialData ? 'Update vehicle information.' : 'Enter vehicle details. Challan number will be generated automatically.'}</p>
+                <h1 className="text-2xl font-bold tracking-tight mb-2">{isBajaj ? 'Bajaj Challan' : 'EV Challan'}</h1>
+                <p className="text-blue-50/90 text-xs font-medium leading-relaxed">
+                    {isBajaj
+                        ? 'Enter Bajaj delivery challan details. Select model from your Bajaj catalog.'
+                        : 'Select EV model & chassis from live stock to auto-fill all vehicle & battery fields.'}
+                </p>
             </div>
          </div>
 
@@ -1423,41 +1898,73 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
          <div className="flex-1 bg-slate-50/50 overflow-y-auto">
             <form className="p-6 md:p-8 space-y-6" onSubmit={e => e.preventDefault()}>
                 
-                {/* Bajaj Checkbox */}
-                <div className="bg-white p-5 rounded-xl border border-gray-100 shadow-sm flex items-center gap-3">
-                    <input 
-                        type="checkbox" 
-                        id="bajaj-checkbox"
-                        checked={isBajaj}
-                        onChange={(e) => handleBajajToggle(e.target.checked)}
-                        className={`w-5 h-5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer`}
-                    />
-                    <label htmlFor="bajaj-checkbox" className="text-sm font-bold text-slate-700 cursor-pointer uppercase tracking-wider">
-                        Bajaj Challan Form (Manual Entry, No Stock)
-                    </label>
-                </div>
-
-                {/* 0. SMART STOCK SELECTOR */}
+                {/* 0. SMART STOCK SELECTOR (EV ONLY — 2-STEP MODEL THEN CHASSIS NO) */}
                 {!isBajaj && (
-                <div className="bg-indigo-50 p-5 rounded-xl border border-indigo-100 shadow-sm flex flex-col md:flex-row items-start md:items-center gap-4">
-                    <div className="flex items-center gap-3 text-indigo-500 min-w-max">
-                        <Package className="h-6 w-6" />
-                        <div>
-                            <span className="block text-xs font-black uppercase tracking-wider text-indigo-700">Auto-fill from Stock</span>
-                            <span className="block text-[10px] font-bold text-indigo-500/70">Select an available unit instantly</span>
+                <div className="bg-indigo-50/70 p-5 rounded-xl border border-indigo-200/70 shadow-2xs space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                            <div className="p-2 rounded-xl bg-white text-indigo-600 shadow-2xs">
+                                <Package className="h-5 w-5" />
+                            </div>
+                            <div>
+                                <span className="block text-xs font-black uppercase tracking-wider text-indigo-900">Auto-Fill From EV Stock</span>
+                                <span className="block text-[11px] font-medium text-indigo-600">Step 1: Select Model · Step 2: Select Chassis No.</span>
+                            </div>
                         </div>
+                        {stockLoading && (
+                            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white text-[11px] font-bold text-indigo-600 border border-indigo-200">
+                                <RefreshCw className="h-3 w-3 animate-spin" /> Loading stock...
+                            </span>
+                        )}
                     </div>
-                    <select 
-                        onChange={(e) => handleSelectStock(e.target.value)}
-                        className={`flex-1 w-full px-3 py-2.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500 uppercase shadow-sm cursor-pointer`}
-                    >
-                        <option value="">-- SEARCH BY CHASSIS, MOTOR, OR BATTERY --</option>
-                        {availableStocks.map(stock => (
-                            <option key={stock._id} value={stock._id}>
-                                {stock.chassisNo} | MDL: {stock.modelId?.name || 'N/A'} | BATT: {stock.batteryNo || 'N/A'}
-                            </option>
-                        ))}
-                    </select>
+
+                    {stockLoading ? (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 animate-pulse">
+                            <div className="h-10 rounded-lg bg-white/80 border border-indigo-100" />
+                            <div className="h-10 rounded-lg bg-white/80 border border-indigo-100" />
+                        </div>
+                    ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            <div>
+                                <label className="text-[10px] font-bold text-indigo-700 uppercase mb-1 block">1. Select Model</label>
+                                <select
+                                    value={autoFillModel}
+                                    onChange={(e) => handleAutoFillModelSelect(e.target.value)}
+                                    className="w-full px-3 py-2.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500 uppercase shadow-2xs cursor-pointer"
+                                >
+                                    <option value="">-- SELECT MODEL --</option>
+                                    {evCatalogModels.map(m => (
+                                        <option key={m._id} value={m.modelName}>
+                                            {m.modelName} ({m.availableCount ?? 0} Available)
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div>
+                                <label className="text-[10px] font-bold text-indigo-700 uppercase mb-1 block">2. Select Chassis No.</label>
+                                <select
+                                    value={selectedStockId}
+                                    onChange={(e) => handleSelectStock(e.target.value)}
+                                    disabled={!autoFillModel}
+                                    className="w-full px-3 py-2.5 bg-white border border-indigo-200 rounded-lg text-xs font-mono font-bold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500 uppercase shadow-2xs cursor-pointer disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                                >
+                                    <option value="">
+                                        {!autoFillModel
+                                            ? '-- SELECT MODEL FIRST --'
+                                            : filteredChassisOptions.length === 0
+                                                ? '-- NO AVAILABLE CHASSIS --'
+                                                : `-- SELECT CHASSIS (${filteredChassisOptions.length}) --`}
+                                    </option>
+                                    {filteredChassisOptions.map(stock => (
+                                        <option key={stock._id} value={stock._id}>
+                                            {stock.chassisNo}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        </div>
+                    )}
                 </div>
                 )}
 
@@ -1471,7 +1978,7 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
                           <label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">Challan No</label>
                           <input 
                             type="text" 
-                            value={initialData ? formData.details.challanNo : "Auto-generated (1001+)"} 
+                            value={isEditing ? formData.details.challanNo : "Auto-generated (1001+)"} 
                             readOnly
                             className="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-lg text-xs font-bold text-slate-500 focus:outline-none cursor-not-allowed uppercase" 
                           />
@@ -1483,26 +1990,40 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
                       <div className="col-span-12 md:col-span-4">
                           <label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">Model</label>
                           {isBajaj ? (
-                              <input 
-                                  type="text" 
-                                  value={formData.details.model} 
-                                  onChange={e => handleDeepChange('details', 'model', e.target.value)} 
-                                  className={`w-full px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-semibold focus:border-transparent focus:ring-1 ${theme.ring} outline-none transition-all uppercase`} 
-                                  placeholder="Type Model"
-                              />
+                              <div>
+                                  <select
+                                      value={formData.details.model}
+                                      onChange={e => handleDeepChange('details', 'model', e.target.value)}
+                                      className={`w-full px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-semibold text-slate-700 outline-none focus:border-transparent focus:ring-1 ${theme.ring} uppercase`}
+                                  >
+                                      <option value="">Select Bajaj Model</option>
+                                      {formData.details.model && !bajajCatalogModels.some(m => m.modelName.toUpperCase() === formData.details.model.toUpperCase()) && (
+                                          <option value={formData.details.model}>{formData.details.model}</option>
+                                      )}
+                                      {bajajCatalogModels.map(s => (
+                                          <option key={s._id} value={s.modelName}>{s.modelName}</option>
+                                      ))}
+                                  </select>
+                                  {!stockLoading && bajajCatalogModels.length === 0 && (
+                                      <p className="text-[10px] text-amber-600 mt-1 font-bold">Add Bajaj models in Stock → Bajaj Models.</p>
+                                  )}
+                              </div>
                           ) : (
                               <select 
                                 value={formData.details.model} 
                                 onChange={e => handleModelChange(e.target.value)} 
                                 className={`w-full px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-semibold text-slate-700 outline-none focus:border-transparent focus:ring-1 ${theme.ring} uppercase`}
                               >
-                                <option value="">Select Model</option>
-                                {stocks.map(s => <option key={s._id} value={s.modelName}>{s.modelName}</option>)}
+                                <option value="">Select EV Model</option>
+                                {formData.details.model && !evCatalogModels.some(s => s.modelName.toUpperCase() === formData.details.model.toUpperCase()) && (
+                                    <option value={formData.details.model}>{formData.details.model}</option>
+                                )}
+                                {evCatalogModels.map(s => <option key={s._id} value={s.modelName}>{s.modelName}</option>)}
                               </select>
                           )}
                       </div>
 
-                      {/* DTO Select or Type (Updated Options) */}
+                      {/* DTO Select or Type */}
                       <div className="col-span-12 md:col-span-4">
                           <label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">DTO</label>
                           <input 
@@ -1521,10 +2042,10 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
 
                       <div className="col-span-12 md:col-span-4"><label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">Make / ONE</label><input type="text" value={formData.details.make} onChange={e => handleDeepChange('details', 'make', e.target.value)} className={`w-full px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-semibold focus:border-transparent focus:ring-1 ${theme.ring} outline-none transition-all uppercase`} /></div>
                       
-                      {/* Dynamic Color Select (Single Selection) */}
+                      {/* Dynamic Color Select */}
                       <div className="col-span-12 md:col-span-4">
                           <label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">Color</label>
-                          {availableColors.length > 0 ? (
+                          {availableColors.length > 0 && !isBajaj ? (
                               <select 
                                   value={formData.details.color} 
                                   onChange={e => handleDeepChange('details', 'color', e.target.value)} 
@@ -1546,9 +2067,9 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
                           )}
                       </div>
 
-                      {/* Variant and Voltage */}
+                      {/* Variant and Numeric Voltage */}
                       <div className="col-span-6 md:col-span-4">
-                          <label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">Variant(Battery Type)</label>
+                          <label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">Variant (Battery Type)</label>
                           <select 
                               value={formData.details.variant || ''} 
                               onChange={e => handleDeepChange('details', 'variant', e.target.value)} 
@@ -1557,20 +2078,23 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
                               <option value="">Select</option>
                               <option value="Lead Acid">Lead Acid</option>
                               <option value="Lithium Ion">Lithium Ion</option>
+                              {isBajaj && <option value="NA">NA</option>}
                           </select>
                       </div>
 
                       <div className="col-span-6 md:col-span-4">
-                          <label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">Voltage</label>
-                          <select 
-                              value={formData.details.voltage || ''} 
-                              onChange={e => handleDeepChange('details', 'voltage', e.target.value)} 
-                              className={`w-full px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs font-semibold text-slate-700 outline-none focus:border-transparent focus:ring-1 ${theme.ring} uppercase`}
-                          >
-                              <option value="">Select</option>
-                              <option value="48V">48V</option>
-                              <option value="60V">60V</option>
-                          </select>
+                          <label className="text-[10px] font-bold text-slate-500 uppercase mb-1 block">Voltage (Number)</label>
+                          <div className="relative">
+                              <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={String(formData.details.voltage || '').replace(/v$/i, '')}
+                                  onChange={e => handleDeepChange('details', 'voltage', e.target.value)}
+                                  placeholder="e.g. 48, 60, 72"
+                                  className={`w-full pl-3 pr-8 py-2 bg-white border border-gray-200 rounded-lg text-xs font-semibold text-slate-700 outline-none focus:border-transparent focus:ring-1 ${theme.ring} uppercase`}
+                              />
+                              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-black text-slate-400">V</span>
+                          </div>
                       </div>
 
                    </div>
@@ -1615,11 +2139,28 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, initialData }) => {
                     </div>
                 </div>
 
-                {/* 4. Modern Horizontal Checklist */}
+                {/* 4. Modern Horizontal Checklist with Select All */}
                 <div className="bg-white p-6 rounded-xl border border-gray-100 shadow-sm">
-                    <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-6 flex items-center gap-2">
-                        <CheckCircle2 className={`h-4 w-4 ${theme.text}`} /> Delivery Checklist
-                    </h3>
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+                        <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                            <CheckCircle2 className={`h-4 w-4 ${theme.text}`} /> Delivery Checklist
+                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-black">
+                                {formData.checklist.filter(item => checklistItems.includes(item)).length} / {checklistItems.length}
+                            </span>
+                        </h3>
+                        <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 cursor-pointer select-none transition-colors">
+                            <input
+                                type="checkbox"
+                                checked={allChecklistSelected}
+                                onChange={handleToggleAllChecklist}
+                                className="sr-only"
+                            />
+                            <div className={`w-4 h-4 rounded border flex items-center justify-center transition-all ${allChecklistSelected ? 'bg-emerald-500 border-emerald-500 text-white' : 'bg-white border-slate-300 text-transparent'}`}>
+                                <Check className="h-3 w-3 stroke-[3]" />
+                            </div>
+                            <span className="text-xs font-bold text-slate-700">{allChecklistSelected ? 'Clear All' : 'Select All'}</span>
+                        </label>
+                    </div>
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                         {checklistItems.map((item) => (
                             <label 
@@ -1720,6 +2261,7 @@ const Sales = ({ theme }) => {
   const [editingChallanData, setEditingChallanData] = useState(null);
   const [editingAgreementData, setEditingAgreementData] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [brandFilter, setBrandFilter] = useState('ALL'); // 'ALL' | 'EV' | 'BAJAJ' | 'PENDING'
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 15;
 
@@ -1744,7 +2286,14 @@ const Sales = ({ theme }) => {
             pincode: c.address.pincode,
             createdAt: c.createdAt,
             pipeline: c.pipeline,
-            challanDate: c.challanDate
+            challanDate: c.challanDate,
+            challanNo: c.challanNo,
+            challanMake: c.challanMake,
+            vehicleType: c.vehicleType,
+            vehicleModel: c.vehicleModel,
+            chassisNo: c.chassisNo,
+            agreementType: c.agreementType,
+            agreementId: c.agreementId
         }));
         setCustomers(mappedData);
       }
@@ -1789,15 +2338,19 @@ const Sales = ({ theme }) => {
       setSelectedCustomer(null);
       setActiveCustomerForAction(customer);
       
-      if (actionType === 'challan') {
-          setEditingChallanData(null);
+      if (actionType === 'challan' || actionType === 'challan-ev') {
+          setEditingChallanData({ initialMode: 'ev' });
+          setView('add-challan');
+      }
+      if (actionType === 'challan-bajaj') {
+          setEditingChallanData({ initialMode: 'bajaj' });
           setView('add-challan');
       }
       if (actionType === 'view-challan') {
           setView('view-challan');
       }
       if (actionType === 'agreement') {
-          setEditingAgreementData(null);
+          setEditingAgreementData({ agreementType: customer?.vehicleType === 'BAJAJ' ? 'NORMAL' : 'TYPE2' });
           setView('add-agreement');
       }
       if (actionType === 'agreement-bajaj') {
@@ -1895,13 +2448,23 @@ const Sales = ({ theme }) => {
   const filteredAndSortedCustomers = useMemo(() => {
     let result = [...customers];
 
+    if (brandFilter === 'EV') {
+      result = result.filter(c => c.vehicleType === 'EV');
+    } else if (brandFilter === 'BAJAJ') {
+      result = result.filter(c => c.vehicleType === 'BAJAJ');
+    } else if (brandFilter === 'PENDING') {
+      result = result.filter(c => !c.pipeline.challan || !c.pipeline.agreement);
+    }
+
     if (searchTerm.trim()) {
       const q = searchTerm.toLowerCase();
       result = result.filter(c => 
         (c.name && c.name.toLowerCase().includes(q)) ||
         (c.id && c.id.toLowerCase().includes(q)) ||
         (c.phone && c.phone.toLowerCase().includes(q)) ||
-        (c.address && c.address.toLowerCase().includes(q))
+        (c.address && c.address.toLowerCase().includes(q)) ||
+        (c.vehicleModel && c.vehicleModel.toLowerCase().includes(q)) ||
+        (c.chassisNo && c.chassisNo.toLowerCase().includes(q))
       );
     }
 
@@ -1920,7 +2483,7 @@ const Sales = ({ theme }) => {
     });
 
     return result;
-  }, [customers, searchTerm]);
+  }, [customers, searchTerm, brandFilter]);
 
   const totalItems = filteredAndSortedCustomers.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / itemsPerPage));
@@ -1932,30 +2495,30 @@ const Sales = ({ theme }) => {
   if (view === 'add') return <AddRecord theme={theme} onBack={() => setView('list')} onSuccess={handleRefresh} />;
   
   if (view === 'view-challan') {
-      return <ViewChallan theme={theme} customer={activeCustomerForAction} onBack={() => { setView('list'); setActiveCustomerForAction(null); }} onEdit={handleEditChallan} />;
+      return <ViewChallan theme={theme} customer={activeCustomerForAction} onBack={() => { setView('list'); setActiveCustomerForAction(null); }} onEdit={handleEditChallan} onRollback={handleRefresh} />;
   }
 
   if (view === 'add-challan') {
-      return <ChallanForm theme={theme} customer={activeCustomerForAction} onBack={() => { setView('list'); setActiveCustomerForAction(null); }} onSuccess={handleRefresh} initialData={editingChallanData} />;
+      return <ChallanForm theme={theme} customer={activeCustomerForAction} onBack={() => { setView('list'); setActiveCustomerForAction(null); }} onSuccess={handleRefresh} onRollback={handleRefresh} initialData={editingChallanData} />;
   }
 
   if (view === 'view-agreement') {
-      return <ViewAgreement theme={theme} customer={activeCustomerForAction} onBack={() => { setView('list'); setActiveCustomerForAction(null); }} onEdit={handleEditAgreement} />;
+      return <ViewAgreement theme={theme} customer={activeCustomerForAction} onBack={() => { setView('list'); setActiveCustomerForAction(null); }} onEdit={handleEditAgreement} onRollback={handleRefresh} />;
   }
 
   if (view === 'add-agreement') {
-      return <AgreementForm theme={theme} customer={activeCustomerForAction} onBack={() => { setView('list'); setActiveCustomerForAction(null); }} onSuccess={handleRefresh} initialData={editingAgreementData} />;
+      return <AgreementForm theme={theme} customer={activeCustomerForAction} onBack={() => { setView('list'); setActiveCustomerForAction(null); }} onSuccess={handleRefresh} onRollback={handleRefresh} initialData={editingAgreementData} />;
   }
 
   return (
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-6 duration-500 pb-20 relative">
-      {selectedCustomer && <ActionModal customer={selectedCustomer} theme={theme} onClose={() => setSelectedCustomer(null)} onNavigate={(action) => handleWorkflowAction(action, selectedCustomer)} />}
+      {selectedCustomer && <ActionModal customer={selectedCustomer} theme={theme} onClose={() => setSelectedCustomer(null)} onNavigate={(action) => handleWorkflowAction(action, selectedCustomer)} onRollbackSuccess={() => { setSelectedCustomer(null); handleRefresh(); }} />}
       
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div><h1 className="text-2xl font-bold text-slate-900 tracking-tight">Customer Management</h1><p className="text-sm text-slate-500 mt-1">Manage profiles and document pipelines.</p></div>
         <div className="flex gap-2">
-           <button className="flex items-center gap-2 px-3 py-2 bg-white border border-gray-200 text-xs font-bold text-slate-600 rounded-lg hover:bg-gray-50 transition-colors shadow-sm"><Calendar className="h-3.5 w-3.5 text-gray-400" /><span>Filter Date</span><ChevronDown className="h-3.5 w-3.5 text-gray-300" /></button>
-           <button onClick={handleExportAllData} className={`flex items-center gap-2 px-3 py-2 text-xs font-bold text-white rounded-lg shadow-md shadow-gray-200 hover:-translate-y-0.5 transition-all ${theme.primary}`}><Download className="h-3.5 w-3.5" /><span>Export</span></button>
+           <button onClick={handleRefresh} className="flex items-center gap-2 px-3 py-2 bg-white border border-gray-200 text-xs font-bold text-slate-600 rounded-lg hover:bg-gray-50 transition-colors shadow-sm cursor-pointer"><RefreshCw className="h-3.5 w-3.5 text-gray-400" /><span>Refresh</span></button>
+           <button onClick={handleExportAllData} className={`flex items-center gap-2 px-3 py-2 text-xs font-bold text-white rounded-lg shadow-md shadow-gray-200 hover:-translate-y-0.5 transition-all cursor-pointer ${theme.primary}`}><Download className="h-3.5 w-3.5" /><span>Export</span></button>
         </div>
       </div>
 
@@ -1969,40 +2532,77 @@ const Sales = ({ theme }) => {
       </div>
 
       <div className="bg-white border border-gray-200 rounded-xl shadow-sm flex flex-col">
-        <div className="px-6 py-5 border-b border-gray-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
-           <div className="flex items-center gap-4 flex-1">
+        <div className="px-6 py-5 border-b border-gray-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+           <div className="flex flex-wrap items-center gap-3 flex-1">
              <h2 className="text-base font-bold text-slate-800">Records</h2>
              <div className="h-5 w-px bg-gray-200 hidden md:block"></div>
-             <div className="relative w-full max-w-xs group">
+             <div className="flex items-center bg-slate-100 p-1 rounded-lg">
+               {[
+                 { id: 'ALL', label: `All (${customers.length})` },
+                 { id: 'EV', label: `EV (${customers.filter(c => c.vehicleType === 'EV').length})` },
+                 { id: 'BAJAJ', label: `Bajaj (${customers.filter(c => c.vehicleType === 'BAJAJ').length})` },
+                 { id: 'PENDING', label: `Pending (${customers.filter(c => !c.pipeline.challan || !c.pipeline.agreement).length})` },
+               ].map(tab => (
+                 <button
+                   key={tab.id}
+                   onClick={() => { setBrandFilter(tab.id); setCurrentPage(1); }}
+                   className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-all ${
+                     brandFilter === tab.id ? `${theme.primary} text-white shadow-2xs` : 'text-slate-600 hover:text-slate-900'
+                   }`}
+                 >
+                   {tab.label}
+                 </button>
+               ))}
+             </div>
+             <div className="relative w-full sm:max-w-xs group">
                <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-gray-400 group-focus-within:text-slate-600 transition-colors" />
                <input 
                  type="text" 
-                 placeholder="Search by name, ID, phone..." 
+                 placeholder="Search name, ID, phone, model, chassis..." 
                  value={searchTerm}
                  onChange={(e) => { setSearchTerm(e.target.value); setCurrentPage(1); }}
                  className={`w-full pl-9 pr-3 py-2 bg-gray-50 border border-transparent rounded-lg text-xs font-medium placeholder-gray-400 focus:bg-white focus:border-gray-200 focus:shadow-sm outline-none transition-all ${theme.ring}`} 
                />
              </div>
            </div>
-           <button onClick={() => setView('add')} className={`flex items-center gap-2 px-4 py-2 text-xs font-bold text-white rounded-lg shadow-md hover:shadow-lg hover:-translate-y-0.5 transition-all ${theme.primary}`}><Plus className="h-3.5 w-3.5" /><span>Add Record</span></button>
+           <button onClick={() => setView('add')} className={`flex items-center gap-2 px-4 py-2 text-xs font-bold text-white rounded-lg shadow-md hover:shadow-lg hover:-translate-y-0.5 transition-all cursor-pointer shrink-0 ${theme.primary}`}><Plus className="h-3.5 w-3.5" /><span>Add Record</span></button>
         </div>
 
         <div className="w-full overflow-x-auto">
            <table className="w-full text-left border-collapse">
-             <thead><tr className="border-b border-gray-200 bg-gray-50/60"><th className="px-6 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider w-24">ID</th><th className="px-6 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider">Customer</th><th className="px-6 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider">Details</th><th className="px-6 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider">Challan Date</th><th className="px-6 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider text-center">Pipeline</th><th className="px-6 py-4 w-12"></th></tr></thead>
+             <thead><tr className="border-b border-gray-200 bg-gray-50/60"><th className="px-5 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider w-24">ID</th><th className="px-5 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider">Customer</th><th className="px-5 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider">Brand / Model</th><th className="px-5 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider">Details</th><th className="px-5 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider">Challan Date</th><th className="px-5 py-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider text-center">Pipeline</th><th className="px-4 py-4 w-10"></th></tr></thead>
              <tbody className="divide-y divide-gray-100">
                  {loading ? (
-                   <tr><td colSpan="6" className="p-8 text-center text-slate-400 text-xs font-bold">Loading records...</td></tr>
+                   <tr><td colSpan="7" className="p-8 text-center text-slate-400 text-xs font-bold">Loading records...</td></tr>
                  ) : filteredAndSortedCustomers.length === 0 ? (
-                   <tr><td colSpan="6" className="p-8 text-center text-slate-400 text-xs font-bold">{searchTerm ? 'No matching records found.' : 'No records found. Add a new customer.'}</td></tr>
+                   <tr><td colSpan="7" className="p-8 text-center text-slate-400 text-xs font-bold">{searchTerm || brandFilter !== 'ALL' ? 'No matching records found.' : 'No records found. Add a new customer.'}</td></tr>
                  ) : paginatedCustomers.map((c, i) => (
                    <tr key={c.id || i} onClick={() => setSelectedCustomer(c)} className="group hover:bg-gray-50/50 transition-colors relative cursor-pointer">
-                      <td className="px-6 py-5 align-middle"><span className="text-xs font-bold text-slate-600 font-mono group-hover:text-slate-900 transition-colors">{c.id}</span></td>
-                      <td className="px-6 py-5 align-middle"><div className="flex items-center gap-3"><div className={`h-10 w-10 rounded-full ${theme.light || 'bg-slate-100'} flex items-center justify-center text-slate-500`}><User className="h-5 w-5" /></div><div><p className="text-xs font-bold text-slate-800">{c.name}</p><p className="text-[10px] font-medium text-gray-400">{c.email || c.phone}</p></div></div></td>
-                      <td className="px-6 py-5 align-middle"><div className="flex flex-col"><span className="text-xs font-medium text-slate-700 truncate max-w-[150px]">{c.address}</span></div></td>
-                      <td className="px-6 py-5 align-middle"><span className="text-[11px] font-medium text-slate-600">{c.challanDate ? new Date(c.challanDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '-'}</span></td>
-                      <td className="px-6 py-5 align-middle"><div className="flex justify-center"><StatusPipeline status={c.pipeline} theme={theme} /></div></td>
-                      <td className="px-6 py-5 align-middle text-right"><button className="p-2 hover:bg-white hover:shadow-md rounded-lg text-gray-300 hover:text-slate-600 transition-all opacity-0 group-hover:opacity-100"><MoreHorizontal className="h-4 w-4" /></button></td>
+                      <td className="px-5 py-4 align-middle"><span className="text-xs font-bold text-slate-600 font-mono group-hover:text-slate-900 transition-colors">{c.id}</span></td>
+                      <td className="px-5 py-4 align-middle"><div className="flex items-center gap-3"><div className={`h-9 w-9 rounded-full ${theme.light || 'bg-slate-100'} flex items-center justify-center text-slate-500 shrink-0`}><User className="h-4 w-4" /></div><div><p className="text-xs font-bold text-slate-800">{c.name}</p><p className="text-[10px] font-medium text-gray-400">{c.phone || c.email}</p></div></div></td>
+                      <td className="px-5 py-4 align-middle">
+                        {c.vehicleType ? (
+                          <div className="flex items-center gap-2">
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wide shrink-0 ${
+                              c.vehicleType === 'BAJAJ'
+                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200/80'
+                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
+                            }`}>
+                              {c.vehicleType === 'BAJAJ' ? 'Bajaj' : 'EV'}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-slate-800 truncate max-w-[140px]">{c.vehicleModel || '-'}</p>
+                              {c.chassisNo && <p className="text-[9px] font-mono text-slate-400 truncate max-w-[140px]">{c.chassisNo}</p>}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-400 text-[10px] font-bold">Pending Challan</span>
+                        )}
+                      </td>
+                      <td className="px-5 py-4 align-middle"><div className="flex flex-col"><span className="text-xs font-medium text-slate-700 truncate max-w-[140px]">{c.address}</span></div></td>
+                      <td className="px-5 py-4 align-middle"><span className="text-[11px] font-medium text-slate-600">{c.challanDate ? new Date(c.challanDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '-'}</span></td>
+                      <td className="px-5 py-4 align-middle"><div className="flex justify-center"><StatusPipeline status={c.pipeline} theme={theme} /></div></td>
+                      <td className="px-4 py-4 align-middle text-right"><button className="p-2 hover:bg-white hover:shadow-md rounded-lg text-gray-300 hover:text-slate-600 transition-all opacity-0 group-hover:opacity-100"><MoreHorizontal className="h-4 w-4" /></button></td>
                    </tr>
                  ))}
              </tbody>

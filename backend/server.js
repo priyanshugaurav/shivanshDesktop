@@ -322,6 +322,7 @@ const Ledger = mongoose.models.Ledger || mongoose.model('Ledger', LedgerSchema);
 const VehicleModelSchema = new mongoose.Schema({
   name: { type: String, required: true, unique: true, trim: true }, // e.g., "Rajhans Star"
   type: { type: String, default: 'E-Rickshaw' },
+  brand: { type: String, enum: ['EV', 'BAJAJ'], default: 'EV' },
   createdAt: { type: Date, default: Date.now }
 });
 const VehicleModel = mongoose.models.VehicleModel || mongoose.model('VehicleModel', VehicleModelSchema);
@@ -332,13 +333,13 @@ const VehicleStockSchema = new mongoose.Schema({
   
   // Configuration
   variant: { type: String, enum: ['Lead Acid', 'Lithium Ion'], required: true },
-  voltage: { type: String, enum: ['48V', '60V'], required: true },
+  voltage: { type: String, trim: true, default: '' },
   color: { type: String, default: 'Red' },
 
   // Technical Identifiers
   chassisNo: { type: String, required: true, unique: true, trim: true },
-  motorNo: { type: String, trim: true },
-  batteryNo: { type: String, trim: true },
+  motorNo: { type: String, trim: true, default: '' },
+  batteryNo: { type: String, trim: true, default: '' },
   batteryCompany: { type: String, trim: true, default: '' },
   chargerNo: { type: String, trim: true, default: '' },
   chargerCompany: { type: String, trim: true, default: '' },
@@ -1400,21 +1401,68 @@ app.get('/api/dashboard/home-overview', verifyToken, async (req, res) => {
 app.get('/api/customers', verifyToken, async (req, res) => {
   try {
     const customers = await Customer.find().lean();
-    const challans = await Challan.find({ customer: { $in: customers.map(c => c._id) } }, 'customer details.challanDate').lean();
+    const customerIds = customers.map(c => c._id);
+    const [challans, agreements] = await Promise.all([
+      Challan.find(
+        { customer: { $in: customerIds } },
+        'customer details.challanNo details.challanDate details.make details.model engine.frameNo'
+      ).lean(),
+      Agreement.find(
+        { customerId: { $in: customerIds } },
+        'customerId agreementId agreementType model.name'
+      ).lean()
+    ]);
+
+    const challanByCust = {};
+    challans.forEach(ch => {
+      if (ch.customer) challanByCust[ch.customer.toString()] = ch;
+    });
+
+    const agreementByCust = {};
+    agreements.forEach(ag => {
+      if (ag.customerId) agreementByCust[ag.customerId.toString()] = ag;
+    });
     
     const enrichedCustomers = customers.map(c => {
-      const challan = challans.find(ch => ch.customer.toString() === c._id.toString());
+      const cid = c._id.toString();
+      const challan = challanByCust[cid];
+      const agreement = agreementByCust[cid];
+      const makeUpper = (challan?.details?.make || '').toUpperCase();
+      const modelUpper = (challan?.details?.model || agreement?.model?.name || '').toUpperCase();
+
+      let vehicleType = null;
+      if (challan || agreement) {
+        if (makeUpper === 'BAJAJ' || agreement?.agreementType === 'NORMAL' || (!challan && modelUpper.includes('BAJAJ')) || (challan && makeUpper !== 'RAJHANS' && modelUpper.includes('BAJAJ'))) {
+          vehicleType = 'BAJAJ';
+        } else {
+          vehicleType = 'EV';
+        }
+      }
+
       return {
         ...c,
-        challanDate: challan?.details?.challanDate || null
+        challanDate: challan?.details?.challanDate || null,
+        challanNo: challan?.details?.challanNo || null,
+        challanMake: challan?.details?.make || null,
+        vehicleModel: challan?.details?.model || agreement?.model?.name || '',
+        chassisNo: challan?.engine?.frameNo || '',
+        agreementType: agreement?.agreementType || null,
+        agreementId: agreement?.agreementId || null,
+        vehicleType
       };
     });
 
-    // Sort by challanDate descending (latest date on top); fallback to createdAt descending
+    // Pending challan (new entries without challanDate) first sorted by createdAt desc,
+    // then completed challans sorted by challanDate descending (latest date on top)
     enrichedCustomers.sort((a, b) => {
-      const timeA = a.challanDate ? new Date(a.challanDate).getTime() : 0;
-      const timeB = b.challanDate ? new Date(b.challanDate).getTime() : 0;
+      const hasChallanA = Boolean(a.challanDate);
+      const hasChallanB = Boolean(b.challanDate);
+      if (hasChallanA !== hasChallanB) return hasChallanA ? 1 : -1;
+
+      const timeA = hasChallanA ? new Date(a.challanDate).getTime() : 0;
+      const timeB = hasChallanB ? new Date(b.challanDate).getTime() : 0;
       if (timeB !== timeA) return timeB - timeA;
+
       const createA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
       const createB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
       return createB - createA;
@@ -1600,6 +1648,98 @@ app.post('/api/challan/sync-stock', verifyToken, async (req, res) => {
   }
 });
 
+// Shared Rollback Helpers (Challan, Agreement, Collections, Ledgers, Stock)
+const rollbackAgreementRecord = async (agreement) => {
+  if (!agreement) return { collectionsRemoved: 0, ledgersRemoved: 0 };
+  const collections = await Collection.find({ agreementId: agreement._id });
+  const ledgerIds = collections.map(c => c.ledgerId).filter(Boolean);
+  let ledgersRemoved = 0;
+  if (ledgerIds.length > 0) {
+    const ledgerDel = await Ledger.deleteMany({ _id: { $in: ledgerIds } });
+    ledgersRemoved = ledgerDel.deletedCount || 0;
+  }
+  const colDel = await Collection.deleteMany({ agreementId: agreement._id });
+  await Agreement.findByIdAndDelete(agreement._id);
+  await Customer.findByIdAndUpdate(agreement.customerId, { $set: { 'pipeline.agreement': false } });
+  return { collectionsRemoved: colDel.deletedCount || 0, ledgersRemoved };
+};
+
+const rollbackChallanRecord = async (challan) => {
+  if (!challan) return { stockRestored: false, agreementRolledBack: false };
+  let stockRestored = false;
+  if (challan.engine?.frameNo) {
+    const cleanFrame = challan.engine.frameNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    if (cleanFrame) {
+      const restored = await VehicleStock.findOneAndUpdate(
+        { chassisNo: cleanFrame },
+        { status: 'Available' },
+        { new: true }
+      );
+      stockRestored = Boolean(restored);
+    }
+  }
+  const linkedAgreement = await Agreement.findOne({ customerId: challan.customer });
+  let agreementRolledBack = false;
+  if (linkedAgreement) {
+    await rollbackAgreementRecord(linkedAgreement);
+    agreementRolledBack = true;
+  }
+  await Challan.findByIdAndDelete(challan._id);
+  await Customer.findByIdAndUpdate(challan.customer, {
+    $set: { 'pipeline.challan': false, 'pipeline.agreement': false }
+  });
+  return { stockRestored, agreementRolledBack };
+};
+
+// Delete entire Customer + full rollback of Challan, Agreement, Stock & Dues collections
+app.delete('/api/customers/:id', verifyToken, async (req, res) => {
+  try {
+    const customer = await Customer.findById(req.params.id);
+    if (!customer) return res.status(404).json({ message: 'Customer not found' });
+
+    const challans = await Challan.find({ customer: customer._id });
+    for (const ch of challans) {
+      await rollbackChallanRecord(ch);
+    }
+
+    const remainingAgreements = await Agreement.find({ customerId: customer._id });
+    for (const ag of remainingAgreements) {
+      await rollbackAgreementRecord(ag);
+    }
+
+    await Customer.findByIdAndDelete(customer._id);
+    res.json({ message: 'Customer and all linked records rolled back and deleted' });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Rollback & Delete Challan (restores Stock to Available and rolls back linked Agreement if present)
+app.delete('/api/challan/:id', verifyToken, async (req, res) => {
+  try {
+    const challan = await Challan.findById(req.params.id);
+    if (!challan) return res.status(404).json({ message: 'Challan not found' });
+
+    const result = await rollbackChallanRecord(challan);
+    res.json({ message: 'Challan rolled back and deleted successfully', ...result });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Rollback & Delete Agreement (deletes Agreement, reverts dues collections & ledger entries)
+app.delete('/api/agreement/:id', verifyToken, async (req, res) => {
+  try {
+    const agreement = await Agreement.findById(req.params.id);
+    if (!agreement) return res.status(404).json({ message: 'Agreement not found' });
+
+    const result = await rollbackAgreementRecord(agreement);
+    res.json({ message: 'Agreement rolled back and deleted successfully', ...result });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // --- Agreement Routes ---
 
 app.post('/api/agreement', verifyToken, async (req, res) => {
@@ -1688,21 +1828,30 @@ app.put('/api/agreement/:id', verifyToken, async (req, res) => {
 
 // --- NEW INVENTORY ROUTES ---
 
+const resolveModelBrand = (model) => {
+  if (model?.brand === 'BAJAJ' || model?.brand === 'EV') return model.brand;
+  const nameUpper = (model?.name || '').trim().toUpperCase();
+  const typeUpper = (model?.type || '').trim().toUpperCase();
+  if (nameUpper === 'BAJAJ' || nameUpper.startsWith('BAJAJ ') || typeUpper === 'BAJAJ') return 'BAJAJ';
+  return 'EV';
+};
+
 // 1. Get Models (Sidebar)
 app.get('/api/models', verifyToken, async (req, res) => {
   try {
     const models = await VehicleModel.find().sort({ name: 1 });
     
-    // Add "stockCount" to each model
+    // Add "stockCount" and resolved "brand" ('EV' | 'BAJAJ') to each model
     const modelsWithCount = await Promise.all(models.map(async (model) => {
+      const brand = resolveModelBrand(model);
       let count = 0;
-      if (model.name && model.name.toUpperCase() !== 'BAJAJ') {
+      if (brand !== 'BAJAJ') {
         count = await VehicleStock.countDocuments({ 
           modelId: model._id, 
           status: 'Available' 
         });
       }
-      return { ...model.toObject(), stockCount: count };
+      return { ...model.toObject(), brand, stockCount: count };
     }));
 
     res.json(modelsWithCount);
@@ -1714,13 +1863,17 @@ app.get('/api/models', verifyToken, async (req, res) => {
 // 2. Add New Model
 app.post('/api/models', verifyToken, async (req, res) => {
   try {
-    const { name, type } = req.body;
-    const existing = await VehicleModel.findOne({ name });
+    const { name, type, brand } = req.body;
+    const cleanName = (name || '').trim();
+    if (!cleanName) return res.status(400).json({ message: 'Model name is required' });
+    const existing = await VehicleModel.findOne({ name: new RegExp(`^${cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
     if (existing) return res.status(400).json({ message: 'Model already exists' });
 
+    const resolvedBrand = brand === 'BAJAJ' ? 'BAJAJ' : 'EV';
     const newModel = await VehicleModel.create({ 
-        name, 
-        type: type || 'E-Rickshaw'
+        name: cleanName.toUpperCase(), 
+        type: type || (resolvedBrand === 'BAJAJ' ? 'Bajaj' : 'E-Rickshaw'),
+        brand: resolvedBrand
     });
     res.status(201).json(newModel);
   } catch (error) {
@@ -1731,10 +1884,14 @@ app.post('/api/models', verifyToken, async (req, res) => {
 // 2.1 Update Model
 app.put('/api/models/:id', verifyToken, async (req, res) => {
     try {
-        const { name, type } = req.body;
+        const { name, type, brand } = req.body;
+        const updatePayload = {};
+        if (name !== undefined) updatePayload.name = String(name).trim().toUpperCase();
+        if (type !== undefined) updatePayload.type = type;
+        if (brand === 'BAJAJ' || brand === 'EV') updatePayload.brand = brand;
         const updated = await VehicleModel.findByIdAndUpdate(
             req.params.id,
-            { name, type },
+            { $set: updatePayload },
             { new: true }
         );
         res.json(updated);
@@ -1781,7 +1938,8 @@ app.get('/api/stocks/:modelId', verifyToken, async (req, res) => {
 // 3.1 Get Stock by Chassis Number (For Agreement Auto-fill)
 app.get('/api/stocks/chassis/:chassisNo', verifyToken, async (req, res) => {
     try {
-        const stock = await VehicleStock.findOne({ chassisNo: req.params.chassisNo }).populate('modelId');
+        const cleanChassis = (req.params.chassisNo || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+        const stock = await VehicleStock.findOne({ chassisNo: cleanChassis }).populate('modelId');
         if (!stock) return res.status(404).json({ message: 'Stock not found' });
         res.json(stock);
     } catch (error) {
@@ -1814,23 +1972,37 @@ app.post('/api/stocks', verifyToken, async (req, res) => {
   try {
     const { 
       modelId, variant, voltage, 
-      chassisNo, motorNo, batteryNo, color, 
+      chassisNo, motorNo, batteryNo, batteryCompany,
+      chargerNo, chargerCompany, color, status,
       rate, freight, purchaseRate, hsn,
       exShowroom, insurance, rto, permit 
     } = req.body;
 
     const cleanChassisNo = chassisNo ? chassisNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() : '';
+    if (!cleanChassisNo) {
+      return res.status(400).json({ message: 'Chassis Number is required' });
+    }
     const existingItem = await VehicleStock.findOne({ chassisNo: cleanChassisNo });
     if (existingItem) {
       return res.status(400).json({ message: 'Vehicle with this Chassis Number already exists' });
     }
 
     const newStock = await VehicleStock.create({
-      modelId, variant, voltage, chassisNo: cleanChassisNo, motorNo, batteryNo, color,
+      modelId,
+      variant,
+      voltage: voltage ? String(voltage).trim() : '',
+      chassisNo: cleanChassisNo,
+      motorNo: motorNo ? String(motorNo).trim() : '',
+      batteryNo: batteryNo ? String(batteryNo).trim() : '',
+      batteryCompany: batteryCompany ? String(batteryCompany).trim() : '',
+      chargerNo: chargerNo ? String(chargerNo).trim() : '',
+      chargerCompany: chargerCompany ? String(chargerCompany).trim() : '',
+      color,
+      status: ['Available', 'Sold', 'Booked'].includes(status) ? status : 'Available',
       rate: Number(rate) || 0,
       freight: Number(freight) || 0,
       purchaseRate: Number(purchaseRate) || 0,
-      hsn,
+      hsn: hsn ? String(hsn).trim() : '',
       exShowroom: Number(exShowroom) || 0,
       insurance: Number(insurance) || 0,
       rto: Number(rto) || 0,
@@ -1857,12 +2029,23 @@ app.delete('/api/stocks/:id', verifyToken, async (req, res) => {
 // 6. Update Stock (e.g., mark as sold)
 app.put('/api/stocks/:id', verifyToken, async (req, res) => {
     try {
-      if (req.body.chassisNo) {
-        req.body.chassisNo = req.body.chassisNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      const updateData = { ...req.body };
+      if (updateData.chassisNo) {
+        updateData.chassisNo = updateData.chassisNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
       }
+      if (updateData.voltage !== undefined) updateData.voltage = String(updateData.voltage).trim();
+      if (updateData.batteryNo !== undefined) updateData.batteryNo = String(updateData.batteryNo).trim();
+      if (updateData.batteryCompany !== undefined) updateData.batteryCompany = String(updateData.batteryCompany).trim();
+      if (updateData.motorNo !== undefined) updateData.motorNo = String(updateData.motorNo).trim();
+      if (updateData.chargerNo !== undefined) updateData.chargerNo = String(updateData.chargerNo).trim();
+      if (updateData.chargerCompany !== undefined) updateData.chargerCompany = String(updateData.chargerCompany).trim();
+      if (updateData.rate !== undefined) updateData.rate = Number(updateData.rate) || 0;
+      if (updateData.freight !== undefined) updateData.freight = Number(updateData.freight) || 0;
+      if (updateData.purchaseRate !== undefined) updateData.purchaseRate = Number(updateData.purchaseRate) || 0;
+
       const updatedStock = await VehicleStock.findByIdAndUpdate(
         req.params.id,
-        { $set: req.body },
+        { $set: updateData },
         { new: true }
       );
       res.json(updatedStock);
@@ -1877,6 +2060,7 @@ app.get('/api/inventory', verifyToken, async (req, res) => {
   try {
     const models = await VehicleModel.find().sort({ name: 1 });
     const inventory = await Promise.all(models.map(async (model) => {
+      const brand = resolveModelBrand(model);
       const stocks = await VehicleStock.find({ 
         modelId: model._id, 
         status: 'Available' 
@@ -1889,12 +2073,16 @@ app.get('/api/inventory', verifyToken, async (req, res) => {
       return {
         _id: model._id,
         modelName: model.name, // Maps to 'modelName' context in Sales.jsx
+        brand,
+        type: model.type,
+        availableCount: brand === 'BAJAJ' ? 0 : stocks.length,
         colors: uniqueColors,
         pricing: {
             exShowroom: firstStock.exShowroom || 0,
             insurance: firstStock.insurance || 0,
             rto: firstStock.rto || 0,
-            permit: firstStock.permit || 0
+            permit: firstStock.permit || 0,
+            purchaseRate: firstStock.purchaseRate || 0
         }
       };
     }));
@@ -2291,21 +2479,35 @@ app.get('/api/dues/fix-balances', verifyToken, async (req, res) => {
 
 app.get('/api/dues', verifyToken, async (req, res) => {
   try {
-    // Find agreements where netDues > 0
-    const pendingDues = await Agreement.find({
-      $expr: { $gt: [{ $toDouble: "$payment.netDues" }, 0] }
+    const agreements = await Agreement.find({
+      'payment.netDues': { $exists: true, $nin: ['', null, '0', '0.00'] }
     }).populate('customerId').sort({ createdAt: -1 });
 
-    const formattedDues = pendingDues.map(d => ({
-      id: d.agreementId || d._id,
-      mongodbId: d._id,
-      customer: `${d.customerId?.personal.firstName} ${d.customerId?.personal.lastName}`,
-      phone: d.customerId?.personal.phone,
-      model: d.model.name,
-      totalAmount: parseFloat(d.model.onRoadPrice) || 0,
-      paidAmount: parseFloat(d.payment.paidAmount) || 0,
-      balance: parseFloat(d.payment.netDues) || 0
-    }));
+    const pendingDues = agreements.filter(d => (parseFloat(d.payment?.netDues) || 0) > 0);
+
+    const formattedDues = pendingDues.map(d => {
+      const downPayment = parseFloat(d.payment?.downPayment) || 0;
+      const initialDues = parseFloat(d.payment?.dues) || 0;
+      const paidAtAgreement = parseFloat(d.payment?.paidAmount) || 0;
+      const balance = parseFloat(d.payment?.netDues) || 0;
+      const collectedLater = Math.max(0, initialDues - balance);
+      const totalPaidTowardsDown = paidAtAgreement + collectedLater;
+      return {
+        id: d.agreementId || d._id,
+        mongodbId: d._id,
+        customer: d.customerId
+          ? `${d.customerId.personal?.firstName || ''} ${d.customerId.personal?.lastName || ''}`.trim()
+          : 'Unknown Customer',
+        phone: d.customerId?.personal?.mobile || d.customerId?.personal?.phone || 'N/A',
+        model: d.model?.name || 'N/A',
+        agreementType: d.agreementType || 'NORMAL',
+        totalAmount: parseFloat(d.model?.onRoadPrice) || downPayment || 0,
+        downPayment,
+        initialDues,
+        paidAmount: totalPaidTowardsDown,
+        balance
+      };
+    });
 
     res.json(formattedDues);
   } catch (error) {
@@ -2316,48 +2518,64 @@ app.get('/api/dues', verifyToken, async (req, res) => {
 app.post('/api/dues/collect', verifyToken, async (req, res) => {
   try {
     const { agreementId, amount, method, date } = req.body;
-    const agreement = await Agreement.findById(agreementId);
+    const payAmount = Number(amount);
+    if (!agreementId || isNaN(payAmount) || payAmount <= 0) {
+      return res.status(400).json({ message: 'Please enter a valid payment amount greater than 0.' });
+    }
+
+    const agreement = await Agreement.findById(agreementId).populate('customerId');
     if (!agreement) return res.status(404).json({ message: 'Agreement not found' });
+
+    const currentBalance = parseFloat(agreement.payment?.netDues) || 0;
+    if (payAmount > currentBalance + 0.01) {
+      return res.status(400).json({ message: `Payment (₹${payAmount}) cannot exceed pending balance (₹${currentBalance}).` });
+    }
 
     // 1. Calculate Ledger Running Balance
     const lastEntry = await Ledger.findOne().sort({ date: -1, createdAt: -1 });
     const previousBalance = lastEntry ? lastEntry.balance : 0;
-    const newBalance = previousBalance + Number(amount);
+    const newBalance = previousBalance + payAmount;
 
-    // 2. Create Ledger Entry
+    const customerName = agreement.customerId
+      ? `${agreement.customerId.personal?.firstName || ''} ${agreement.customerId.personal?.lastName || ''}`.trim()
+      : 'Customer';
+
+    // 2. Create Ledger Entry (includes required transactionPurpose)
     const ledgerEntry = await Ledger.create({
-      date: date ? new Date(date) : Date.now(),
-      description: `Collection from Agreement ${agreement.agreementId || agreement._id}`,
+      date: date ? new Date(date) : new Date(),
+      description: `Dues collection from Agreement #${agreement.agreementId || agreement._id}`,
       category: 'Collection',
       type: 'Credit',
-      amount: Number(amount),
+      transactionPurpose: 'Payment Received',
+      amount: payAmount,
       balance: newBalance,
-      partyName: `${agreement.customerId?.personal?.firstName || 'Customer'} ${agreement.customerId?.personal?.lastName || ''}`.trim(),
+      partyName: customerName || 'Customer',
       paymentMethod: method || 'Cash'
     });
 
     // 3. Create Collection Entry
-    await Collection.create({
+    const collection = await Collection.create({
       agreementId: agreement._id,
-      customerId: agreement.customerId,
-      amount: Number(amount),
+      customerId: agreement.customerId?._id || agreement.customerId,
+      amount: payAmount,
       method: method || 'Cash',
-      date: date ? new Date(date) : Date.now(),
+      date: date ? new Date(date) : new Date(),
       ledgerId: ledgerEntry._id
     });
 
     // 4. Update Agreement Balance (only netDues)
-    const newDues = (parseFloat(agreement.payment.netDues) || 0) - Number(amount);
+    const newDues = Math.max(0, currentBalance - payAmount).toFixed(2);
 
     await Agreement.findByIdAndUpdate(agreementId, {
       $set: {
-        'payment.netDues': newDues.toString()
+        'payment.netDues': newDues
       }
     });
 
-    res.json({ message: 'Payment recorded successfully', newDues });
+    res.json({ message: 'Payment recorded successfully', newDues: Number(newDues), collectionId: collection._id });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('Dues Collect Error:', error);
+    res.status(500).json({ message: error.message || 'Failed to record dues payment' });
   }
 });
 
@@ -2371,18 +2589,16 @@ app.delete('/api/dues/history/:id', verifyToken, async (req, res) => {
     }
 
     const agreement = await Agreement.findById(collection.agreementId);
-    if (!agreement) {
-      return res.status(404).json({ message: 'Associated agreement not found' });
+    if (agreement) {
+      // Revert Agreement Balance (only netDues)
+      const newDues = ((parseFloat(agreement.payment?.netDues) || 0) + collection.amount).toFixed(2);
+
+      await Agreement.findByIdAndUpdate(agreement._id, {
+        $set: {
+          'payment.netDues': newDues
+        }
+      });
     }
-
-    // Revert Agreement Balance (only netDues)
-    const newDues = (parseFloat(agreement.payment.netDues) || 0) + collection.amount;
-
-    await Agreement.findByIdAndUpdate(agreement._id, {
-      $set: {
-        'payment.netDues': newDues.toString()
-      }
-    });
 
     // Delete associated Ledger Entry if exists
     if (collection.ledgerId) {
@@ -2400,15 +2616,20 @@ app.delete('/api/dues/history/:id', verifyToken, async (req, res) => {
 
 app.get('/api/dues/history', verifyToken, async (req, res) => {
   try {
-    const history = await Collection.find()
-      .sort({ date: -1 })
-      .limit(20)
-      .populate('customerId');
+    const showAll = req.query.limit === 'all';
+    const query = Collection.find().sort({ date: -1, createdAt: -1 }).populate('customerId').populate('agreementId', 'agreementId model.name');
+    if (!showAll) query.limit(25);
+    const history = await query;
 
     const formattedHistory = history.map(h => ({
       id: h._id,
-      customer: `${h.customerId?.personal.firstName} ${h.customerId?.personal.lastName}`,
-      date: new Date(h.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
+      agreementNo: h.agreementId?.agreementId || '-',
+      model: h.agreementId?.model?.name || '',
+      customer: h.customerId
+        ? `${h.customerId.personal?.firstName || ''} ${h.customerId.personal?.lastName || ''}`.trim()
+        : 'Unknown Customer',
+      date: h.date ? new Date(h.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '-',
+      rawDate: h.date,
       amount: h.amount,
       method: h.method
     }));

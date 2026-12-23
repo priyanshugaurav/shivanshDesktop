@@ -13,6 +13,7 @@ const API_URL = (import.meta.env.VITE_API_URL || '') + '/api';
 
 const TechnicalStockDashboard = ({ theme: t }) => {
     // --- STATE ---
+    const [catalogTab, setCatalogTab] = useState('EV'); // 'EV' | 'BAJAJ'
     const [viewMode, setViewMode] = useState('dashboard'); // 'dashboard' | 'add_stock'
     const [models, setModels] = useState([]);
     const [modelsLoading, setModelsLoading] = useState(true);
@@ -23,6 +24,8 @@ const TechnicalStockDashboard = ({ theme: t }) => {
 
     // New Model Input State
     const [newModel, setNewModel] = useState({ name: '', type: 'E-Rickshaw' });
+    const [bajajModelInput, setBajajModelInput] = useState('');
+    const [bajajSaving, setBajajSaving] = useState(false);
     const [isAddingModel, setIsAddingModel] = useState(false);
     const [editingModel, setEditingModel] = useState(null); // { _id: string, name: string, type: string }
     const [deletingModel, setDeletingModel] = useState(null); // model object
@@ -36,7 +39,7 @@ const TechnicalStockDashboard = ({ theme: t }) => {
     // Add Stock Form State
     const initialStockForm = {
         variant: 'Lead Acid',
-        voltage: '48V',
+        voltage: '48',
         chassisNo: '',
         motorNo: '',
         batteryNo: '',
@@ -64,15 +67,16 @@ const TechnicalStockDashboard = ({ theme: t }) => {
     // --- API CALLS ---
 
     // 1. Fetch Models (Sidebar)
-    const fetchModels = async () => {
+    const fetchModels = async (targetTab = catalogTab) => {
         setModelsLoading(true);
         try {
-            // FIXED: Added getAuthHeader()
             const res = await axios.get(`${API_URL}/models`, getAuthHeader());
-            setModels(res.data);
-            
-            if (!selectedModel && res.data.length > 0) {
-                handleSelectModel(res.data[0]);
+            const allModels = Array.isArray(res.data) ? res.data : [];
+            setModels(allModels);
+
+            const evModels = allModels.filter(m => (m.brand || 'EV') !== 'BAJAJ');
+            if (targetTab === 'EV' && (!selectedModel || (selectedModel.brand || 'EV') === 'BAJAJ') && evModels.length > 0) {
+                handleSelectModel(evModels[0]);
             }
         } catch (err) { 
             console.error("Error fetching models", err); 
@@ -104,19 +108,61 @@ const TechnicalStockDashboard = ({ theme: t }) => {
     function handleSelectModel(model) {
         setSelectedModel(model);
         setViewMode('dashboard');
-        fetchStocks(model._id);
+        setEditingStock(null);
+        setFilterVoltage('All');
+        if ((model.brand || 'EV') !== 'BAJAJ') {
+            fetchStocks(model._id);
+        } else {
+            setStocks([]);
+        }
     }
+
+    const handleSwitchCatalogTab = (tab) => {
+        setCatalogTab(tab);
+        setIsAddingModel(false);
+        setViewMode('dashboard');
+        setEditingStock(null);
+        if (tab === 'EV') {
+            const firstEv = models.find(m => (m.brand || 'EV') !== 'BAJAJ');
+            if (firstEv) handleSelectModel(firstEv);
+            else { setSelectedModel(null); setStocks([]); }
+        } else {
+            setSelectedModel(null);
+            setStocks([]);
+        }
+    };
 
     const handleAddModel = async () => {
         if (!newModel.name.trim()) return;
         try {
-            await axios.post(`${API_URL}/models`, newModel, getAuthHeader());
-            setNewModel({ name: '', type: 'E-Rickshaw' });
+            const payload = {
+                name: newModel.name.trim().toUpperCase(),
+                type: catalogTab === 'BAJAJ' ? 'Bajaj' : (newModel.type || 'E-Rickshaw'),
+                brand: catalogTab
+            };
+            await axios.post(`${API_URL}/models`, payload, getAuthHeader());
+            setNewModel({ name: '', type: catalogTab === 'BAJAJ' ? 'Bajaj' : 'E-Rickshaw' });
             setIsAddingModel(false);
-            fetchModels(); 
+            fetchModels(catalogTab); 
         } catch (err) { 
             console.error(err);
             alert(err.response?.data?.message || 'Failed to add model'); 
+        }
+    };
+
+    const handleQuickAddBajajModel = async (e) => {
+        e.preventDefault();
+        const cleanName = bajajModelInput.trim().toUpperCase();
+        if (!cleanName) return;
+        setBajajSaving(true);
+        try {
+            await axios.post(`${API_URL}/models`, { name: cleanName, type: 'Bajaj', brand: 'BAJAJ' }, getAuthHeader());
+            setBajajModelInput('');
+            await fetchModels('BAJAJ');
+        } catch (err) {
+            alert(err.response?.data?.message || 'Failed to add Bajaj model');
+        } finally {
+            setBajajSaving(false);
         }
     };
 
@@ -152,23 +198,35 @@ const TechnicalStockDashboard = ({ theme: t }) => {
     };
 
     const handleAddStockSubmit = async () => {
-        if (!stockForm.chassisNo) return alert("Chassis Number is required");
+        if (!stockForm.chassisNo?.trim()) return alert("Chassis Number is required");
+        if (!stockForm.voltage?.toString().trim()) return alert("Voltage is required (e.g. 48, 60, 72)");
         setSubmitting(true);
+        const cleanVoltageNum = String(stockForm.voltage).replace(/v$/i, '').trim();
+        const normalizedVoltage = cleanVoltageNum ? `${cleanVoltageNum}V` : '';
+        const payload = {
+            ...stockForm,
+            chassisNo: stockForm.chassisNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase(),
+            motorNo: (stockForm.motorNo || '').trim(),
+            batteryNo: (stockForm.batteryNo || '').trim(),
+            batteryCompany: (stockForm.batteryCompany || '').trim(),
+            chargerNo: (stockForm.chargerNo || '').trim(),
+            chargerCompany: (stockForm.chargerCompany || '').trim(),
+            voltage: normalizedVoltage,
+            rate: Number(stockForm.rate) || 0,
+            freight: Number(stockForm.freight) || 0,
+            purchaseRate: Number(stockForm.purchaseRate) || 0,
+            hsn: (stockForm.hsn || '').trim(),
+            modelId: selectedModel._id
+        };
         try {
             if (editingStock) {
-                await axios.put(`${API_URL}/stocks/${editingStock._id}`, {
-                    ...stockForm,
-                    modelId: selectedModel._id
-                }, getAuthHeader());
+                await axios.put(`${API_URL}/stocks/${editingStock._id}`, payload, getAuthHeader());
             } else {
-                await axios.post(`${API_URL}/stocks`, {
-                    ...stockForm,
-                    modelId: selectedModel._id
-                }, getAuthHeader());
+                await axios.post(`${API_URL}/stocks`, payload, getAuthHeader());
             }
 
             await fetchStocks(selectedModel._id); 
-            await fetchModels(); 
+            await fetchModels('EV'); 
             setViewMode('dashboard');
             setStockForm(initialStockForm);
             setEditingStock(null);
@@ -223,11 +281,19 @@ const TechnicalStockDashboard = ({ theme: t }) => {
     };
 
     // --- FILTERING LOGIC ---
+    const evModels = models.filter(m => (m.brand || 'EV') !== 'BAJAJ');
+    const bajajModels = models.filter(m => (m.brand || 'EV') === 'BAJAJ');
+    const sidebarModels = catalogTab === 'BAJAJ' ? bajajModels : evModels;
+    const totalEvLeft = evModels.reduce((sum, m) => sum + (Number(m.stockCount) || 0), 0);
+
+    const normalizeVolt = (v) => String(v || '').replace(/v$/i, '').trim();
+    const availableVoltages = [...new Set(stocks.map(s => normalizeVolt(s.voltage)).filter(Boolean))].sort((a, b) => Number(a) - Number(b));
+
     const filteredStocks = stocks.filter(stock => {
         const matchesSearch = stock.chassisNo.toLowerCase().includes(searchTerm.toLowerCase()) || 
                               (stock.batteryNo && stock.batteryNo.toLowerCase().includes(searchTerm.toLowerCase()));
         const matchesVariant = filterVariant === 'All' || stock.variant === filterVariant;
-        const matchesVoltage = filterVoltage === 'All' || stock.voltage === filterVoltage;
+        const matchesVoltage = filterVoltage === 'All' || normalizeVolt(stock.voltage) === normalizeVolt(filterVoltage);
         const matchesStatus = filterStatus === 'All' || stock.status === filterStatus;
         return matchesSearch && matchesVariant && matchesVoltage && matchesStatus;
     });
@@ -242,7 +308,7 @@ const TechnicalStockDashboard = ({ theme: t }) => {
             {/* --- SIDEBAR --- */}
             <div className="w-72 bg-slate-50 border-r border-slate-200 flex flex-col shrink-0">
                 <div className="p-5 border-b border-slate-200 bg-white">
-                    <div className="flex items-center justify-between gap-2 mb-4">
+                    <div className="flex items-center justify-between gap-2 mb-3">
                         <div className="flex items-center gap-2">
                             <div className={`h-8 w-8 rounded-lg ${t.primary} flex items-center justify-center text-white shadow-md`}>
                                 <LayoutGrid size={16} />
@@ -250,35 +316,61 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                             <span className="text-sm font-black uppercase tracking-wider text-slate-900">Model Catalog</span>
                         </div>
                         <span
-                            title="Total available stock across all models"
+                            title={catalogTab === 'BAJAJ' ? 'Bajaj catalog models' : 'Total available EV stock across all models'}
                             className={`px-2.5 py-1 rounded-full text-[11px] font-black tabular-nums ${t.light} ${t.text}`}
                         >
-                            {modelsLoading ? '...' : `${models.reduce((sum, m) => sum + (Number(m.stockCount) || 0), 0)} Left`}
+                            {modelsLoading ? '...' : catalogTab === 'BAJAJ' ? `${bajajModels.length} Models` : `${totalEvLeft} Left`}
                         </span>
+                    </div>
+
+                    {/* Brand Switcher: EV (Rajhans) vs Bajaj */}
+                    <div className="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-xl mb-3">
+                        <button
+                            type="button"
+                            onClick={() => handleSwitchCatalogTab('EV')}
+                            className={`py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                                catalogTab === 'EV' ? `${t.primary} text-white shadow-2xs` : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                        >
+                            EV (Rajhans)
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => handleSwitchCatalogTab('BAJAJ')}
+                            className={`py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                                catalogTab === 'BAJAJ' ? `${t.primary} text-white shadow-2xs` : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                        >
+                            Bajaj Models
+                        </button>
                     </div>
 
                     {isAddingModel ? (
                         <div className="space-y-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm animate-in slide-in-from-top-2 duration-300">
                             <div className="flex justify-between items-center mb-1">
-                                <span className="text-[10px] font-black uppercase text-slate-400">New Model</span>
+                                <span className="text-[10px] font-black uppercase text-slate-400">
+                                    {catalogTab === 'BAJAJ' ? 'New Bajaj Model' : 'New EV Model'}
+                                </span>
                                 <button onClick={() => setIsAddingModel(false)} className="text-slate-400 hover:text-slate-600"><X size={14}/></button>
                             </div>
                             <input 
                                 autoFocus
                                 value={newModel.name}
                                 onChange={(e) => setNewModel({...newModel, name: e.target.value})}
-                                placeholder="Model Name..."
-                                className="w-full text-xs p-2.5 rounded-lg border border-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500 bg-slate-50 font-bold"
+                                placeholder={catalogTab === 'BAJAJ' ? 'e.g. WEGO P 7012' : 'Model Name...'}
+                                className="w-full text-xs p-2.5 rounded-lg border border-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500 bg-slate-50 font-bold uppercase"
                             />
-                            <select 
-                                value={newModel.type}
-                                onChange={(e) => setNewModel({...newModel, type: e.target.value})}
-                                className="w-full text-xs p-2.5 rounded-lg border border-slate-200 font-bold bg-slate-50"
-                            >
-                                <option>E-Rickshaw</option>
-                                <option>E-Loader</option>
-                                <option>E-Bike</option>
-                            </select>
+                            {catalogTab !== 'BAJAJ' && (
+                                <select 
+                                    value={newModel.type}
+                                    onChange={(e) => setNewModel({...newModel, type: e.target.value})}
+                                    className="w-full text-xs p-2.5 rounded-lg border border-slate-200 font-bold bg-slate-50"
+                                >
+                                    <option>E-Rickshaw</option>
+                                    <option>E-Loader</option>
+                                    <option>E-Bike</option>
+                                </select>
+                            )}
                             <button 
                                 onClick={handleAddModel} 
                                 className={`w-full py-2.5 rounded-lg ${t.primary} text-white text-[10px] font-black uppercase tracking-wider shadow-lg shadow-blue-500/20 hover:opacity-90 transition-all flex items-center justify-center gap-2`}
@@ -288,10 +380,13 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                         </div>
                     ) : (
                         <button 
-                            onClick={() => setIsAddingModel(true)}
+                            onClick={() => {
+                                setNewModel({ name: '', type: catalogTab === 'BAJAJ' ? 'Bajaj' : 'E-Rickshaw' });
+                                setIsAddingModel(true);
+                            }}
                             className="w-full py-2.5 rounded-lg border-2 border-dashed border-slate-300 text-slate-400 text-xs font-bold uppercase hover:border-blue-400 hover:text-blue-500 transition-all flex items-center justify-center gap-2"
                         >
-                            <Plus size={14} /> Add New Model
+                            <Plus size={14} /> {catalogTab === 'BAJAJ' ? 'Add Bajaj Model' : 'Add New EV Model'}
                         </button>
                     )}
                 </div>
@@ -309,7 +404,11 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                                 </div>
                             ))}
                         </div>
-                    ) : models.map((model) => (
+                    ) : sidebarModels.length === 0 ? (
+                        <div className="p-6 text-center text-xs font-bold text-slate-400">
+                            {catalogTab === 'BAJAJ' ? 'No Bajaj model names added yet.' : 'No EV models added yet.'}
+                        </div>
+                    ) : sidebarModels.map((model) => (
                         <div key={model._id} className="relative group">
                             <button
                                 onClick={() => handleSelectModel(model)}
@@ -324,12 +423,18 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                                         {model.name}
                                     </span>
                                     <span className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider">
-                                        {model.type}
+                                        {catalogTab === 'BAJAJ' ? 'Bajaj Model' : model.type}
                                     </span>
                                 </div>
-                                <span className={`text-[10px] font-bold px-2 py-1 rounded-full ${selectedModel?._id === model._id ? 'bg-blue-100 text-blue-700' : 'bg-slate-200 text-slate-500'}`}>
-                                    {model.stockCount || 0}
-                                </span>
+                                {catalogTab !== 'BAJAJ' ? (
+                                    <span className={`text-[10px] font-bold px-2 py-1 rounded-full ${selectedModel?._id === model._id ? 'bg-blue-100 text-blue-700' : 'bg-slate-200 text-slate-500'}`}>
+                                        {model.stockCount || 0}
+                                    </span>
+                                ) : (
+                                    <span className="text-[10px] font-bold px-2 py-1 rounded-full bg-indigo-50 text-indigo-600">
+                                        Name
+                                    </span>
+                                )}
                             </button>
                             <div className="absolute right-12 top-1/2 -translate-y-1/2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                                 <button
@@ -356,7 +461,11 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                 {/* Header */}
                 <div className="h-16 px-6 border-b border-slate-100 flex justify-between items-center bg-white sticky top-0 z-20">
                     <div>
-                        {selectedModel ? (
+                        {catalogTab === 'BAJAJ' ? (
+                            <h1 className="text-xl font-black text-slate-900 flex items-center gap-2">
+                                BAJAJ <span className="text-slate-300 font-normal">|</span> <span className="text-sm font-bold text-slate-400 uppercase">Model Names Catalog</span>
+                            </h1>
+                        ) : selectedModel ? (
                             <h1 className="text-xl font-black text-slate-900 flex items-center gap-2">
                                 {selectedModel.name} <span className="text-slate-300 font-normal">|</span> <span className="text-sm font-bold text-slate-400 uppercase">Stock Overview</span>
                             </h1>
@@ -372,7 +481,7 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                         >
                             <Download size={14} /> Export All
                         </button>
-                        {selectedModel && (
+                        {catalogTab === 'EV' && selectedModel && (
                             <>
                                 <div className="relative">
                                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
@@ -385,7 +494,11 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                                     />
                                 </div>
                                 <button 
-                                    onClick={() => setViewMode('add_stock')}
+                                    onClick={() => {
+                                        setEditingStock(null);
+                                        setStockForm(initialStockForm);
+                                        setViewMode('add_stock');
+                                    }}
                                     className={`h-9 px-4 ${t.primary} text-white rounded-lg text-xs font-bold uppercase tracking-widest shadow-lg shadow-blue-500/20 hover:opacity-90 transition-all flex items-center gap-2`}
                                 >
                                     <Plus size={14} /> Add Stock
@@ -395,15 +508,93 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                     </div>
                 </div>
 
+                {/* --- BAJAJ MODEL CATALOG VIEW (NAMES ONLY) --- */}
+                {catalogTab === 'BAJAJ' && (
+                    <div className="flex-1 p-8 bg-slate-50/40 overflow-y-auto">
+                        <div className="max-w-3xl mx-auto space-y-6">
+                            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
+                                <h2 className="text-base font-black text-slate-900 mb-1">Add Bajaj Model Name</h2>
+                                <p className="text-xs text-slate-500 mb-4">
+                                    Bajaj models do not require individual chassis stock entries. Add Bajaj model names here so they can be selected directly in Bajaj Challan &amp; Bajaj Agreements.
+                                </p>
+                                <form onSubmit={handleQuickAddBajajModel} className="flex flex-col sm:flex-row gap-3">
+                                    <input
+                                        type="text"
+                                        value={bajajModelInput}
+                                        onChange={(e) => setBajajModelInput(e.target.value)}
+                                        placeholder="Enter Bajaj model name (e.g. WEGO P 7012, RE COMPACT)..."
+                                        className="flex-1 h-11 px-4 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-800 uppercase focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                                    />
+                                    <button
+                                        type="submit"
+                                        disabled={bajajSaving || !bajajModelInput.trim()}
+                                        className={`h-11 px-6 rounded-xl ${t.primary} text-white text-xs font-black uppercase tracking-wider shadow-sm hover:opacity-95 disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer`}
+                                    >
+                                        <Plus size={15} /> {bajajSaving ? 'Adding...' : 'Add Bajaj Model'}
+                                    </button>
+                                </form>
+                            </div>
+
+                            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
+                                <div className="flex items-center justify-between mb-4">
+                                    <h3 className="text-sm font-black text-slate-800 uppercase tracking-wider">Saved Bajaj Models ({bajajModels.length})</h3>
+                                    <span className="text-[11px] font-bold text-slate-400">Available in Sales &amp; Agreement</span>
+                                </div>
+                                {bajajModels.length === 0 ? (
+                                    <div className="py-12 text-center border-2 border-dashed border-slate-200 rounded-xl text-slate-400 text-xs font-bold">
+                                        No Bajaj models added yet. Add your first model above (e.g. WEGO P 7012).
+                                    </div>
+                                ) : (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        {bajajModels.map((bm) => (
+                                            <div key={bm._id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3">
+                                                <div>
+                                                    <p className="text-sm font-black text-slate-900">{bm.name}</p>
+                                                    <p className="text-[10px] font-bold text-indigo-600 uppercase tracking-wider">Bajaj Catalog</p>
+                                                </div>
+                                                <div className="flex items-center gap-1.5">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setEditingModel(bm)}
+                                                        className="p-2 bg-white border border-slate-200 rounded-lg text-slate-500 hover:text-blue-600 cursor-pointer"
+                                                        title="Rename Model"
+                                                    >
+                                                        <Pencil size={13} />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setDeletingModel(bm)}
+                                                        className="p-2 bg-white border border-slate-200 rounded-lg text-slate-500 hover:text-rose-600 cursor-pointer"
+                                                        title="Delete Model"
+                                                    >
+                                                        <Trash2 size={13} />
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                )}
+
                 {/* --- ADD STOCK FORM VIEW --- */}
-                {viewMode === 'add_stock' && selectedModel && (
+                {catalogTab === 'EV' && viewMode === 'add_stock' && selectedModel && (
                     <div className="flex-1 p-8 bg-slate-50/50 overflow-y-auto">
                         <div className="max-w-4xl mx-auto bg-white rounded-2xl shadow-sm border border-slate-200 p-8">
                             <div className="flex justify-between items-center mb-6">
                                 <h2 className="text-lg font-black text-slate-800 flex items-center gap-2">
                                     <Package className="text-blue-500" /> {editingStock ? 'Edit Unit' : 'Add New Unit'} to {selectedModel.name}
                                 </h2>
-                                <button onClick={() => setViewMode('dashboard')} className="p-2 hover:bg-slate-100 rounded-full text-slate-400">
+                                <button
+                                    onClick={() => {
+                                        setViewMode('dashboard');
+                                        setEditingStock(null);
+                                        setStockForm(initialStockForm);
+                                    }}
+                                    className="p-2 hover:bg-slate-100 rounded-full text-slate-400"
+                                >
                                     <X size={20}/>
                                 </button>
                             </div>
@@ -433,21 +624,18 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                                                 </div>
                                             </div>
                                             <div className="space-y-1">
-                                                <span className="text-[10px] font-bold text-slate-500">VOLTAGE</span>
-                                                <div className="flex gap-2">
-                                                    {['48V', '60V'].map(v => (
-                                                        <button 
-                                                            key={v}
-                                                            onClick={() => setStockForm({...stockForm, voltage: v})}
-                                                            className={`flex-1 py-2 text-[10px] font-bold uppercase rounded border ${
-                                                                stockForm.voltage === v 
-                                                                ? 'bg-blue-600 text-white border-blue-600' 
-                                                                : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300'
-                                                            }`}
-                                                        >
-                                                            {v}
-                                                        </button>
-                                                    ))}
+                                                <span className="text-[10px] font-bold text-slate-500">VOLTAGE (NUMBER)</span>
+                                                <div className="relative">
+                                                    <input
+                                                        type="number"
+                                                        step="any"
+                                                        min="1"
+                                                        value={String(stockForm.voltage || '').replace(/v$/i, '')}
+                                                        onChange={(e) => setStockForm({ ...stockForm, voltage: e.target.value })}
+                                                        placeholder="e.g. 48, 60, 72"
+                                                        className="w-full h-9 pl-3 pr-8 rounded border border-slate-200 text-xs font-bold text-slate-700 focus:border-blue-500 focus:outline-none bg-white"
+                                                    />
+                                                    <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-black text-slate-400">V</span>
                                                 </div>
                                             </div>
                                         </div>
@@ -656,7 +844,7 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                 )}
 
                 {/* --- DASHBOARD VIEW (LOADING / NO MODEL) --- */}
-                {viewMode === 'dashboard' && !selectedModel && (
+                {catalogTab === 'EV' && viewMode === 'dashboard' && !selectedModel && (
                     <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
                         {modelsLoading ? (
                             <div className="flex flex-col items-center gap-3">
@@ -668,15 +856,15 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                         ) : (
                             <div className="flex flex-col items-center gap-2 text-slate-400">
                                 <Package size={36} className="opacity-40" />
-                                <p className="text-sm font-bold text-slate-500">Select a model from the catalog</p>
-                                <p className="text-xs text-slate-400">Choose a model on the left or add a new model to view stock.</p>
+                                <p className="text-sm font-bold text-slate-500">Select an EV model from the catalog</p>
+                                <p className="text-xs text-slate-400">Choose a model on the left or add a new EV model to view stock.</p>
                             </div>
                         )}
                     </div>
                 )}
 
                 {/* --- DASHBOARD VIEW (TABLE) --- */}
-                {viewMode === 'dashboard' && selectedModel && (
+                {catalogTab === 'EV' && viewMode === 'dashboard' && selectedModel && (
                     <div className="flex-1 flex flex-col overflow-hidden">
                         
                         {/* Filters Bar */}
@@ -710,7 +898,7 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                             </div>
                             <div className="w-px bg-slate-200 my-1"></div>
                             <div className="flex items-center gap-2 p-1 bg-white border border-slate-200 rounded-lg">
-                                {['All', '48V', '60V'].map(filter => (
+                                {['All', ...availableVoltages].map(filter => (
                                     <button
                                         key={filter}
                                         onClick={() => setFilterVoltage(filter)}
@@ -718,7 +906,7 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                                             filterVoltage === filter ? 'bg-blue-600 text-white' : 'text-slate-500 hover:bg-slate-50'
                                         }`}
                                     >
-                                        {filter}
+                                        {filter === 'All' ? 'All' : `${filter}V`}
                                     </button>
                                 ))}
                             </div>
@@ -767,7 +955,12 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                                                     <span className="font-mono text-xs font-bold text-slate-700">{item.chassisNo}</span>
                                                 </td>
                                                 <td className="py-3 px-4">
-                                                    <span className="font-mono text-xs text-slate-500">{item.batteryNo || '-'}</span>
+                                                    <div className="flex flex-col">
+                                                        <span className="font-mono text-xs font-bold text-slate-600">{item.batteryNo || '-'}</span>
+                                                        {item.batteryCompany && (
+                                                            <span className="text-[9px] font-bold text-slate-400 uppercase">{item.batteryCompany}</span>
+                                                        )}
+                                                    </div>
                                                 </td>
                                                 <td className="py-3 px-4">
                                                     <div className="flex flex-col">
@@ -790,19 +983,19 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                                                             onClick={() => {
                                                                 setEditingStock(item);
                                                                 setStockForm({
-                                                                    variant: item.variant,
-                                                                    voltage: item.voltage,
-                                                                    chassisNo: item.chassisNo,
-                                                                    motorNo: item.motorNo,
-                                                                    batteryNo: item.batteryNo,
+                                                                    variant: item.variant || 'Lead Acid',
+                                                                    voltage: String(item.voltage || '').replace(/v$/i, ''),
+                                                                    chassisNo: item.chassisNo || '',
+                                                                    motorNo: item.motorNo || '',
+                                                                    batteryNo: item.batteryNo || '',
                                                                     batteryCompany: item.batteryCompany || '',
                                                                     chargerNo: item.chargerNo || '',
                                                                     chargerCompany: item.chargerCompany || '',
-                                                                    color: item.color,
-                                                                    rate: item.rate || '',
-                                                                    freight: item.freight || '',
-                                                                    purchaseRate: item.purchaseRate,
-                                                                    hsn: item.hsn,
+                                                                    color: item.color || 'Red',
+                                                                    rate: item.rate ?? '',
+                                                                    freight: item.freight ?? '',
+                                                                    purchaseRate: item.purchaseRate ?? '',
+                                                                    hsn: item.hsn || '',
                                                                     status: item.status || 'Available'
                                                                 });
                                                                 setViewMode('add_stock');
@@ -893,17 +1086,30 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                                     />
                                 </div>
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-bold text-slate-400 uppercase">Model Type</label>
+                                    <label className="text-[10px] font-bold text-slate-400 uppercase">Brand / Section</label>
                                     <select 
-                                        value={editingModel.type}
-                                        onChange={(e) => setEditingModel({...editingModel, type: e.target.value})}
+                                        value={editingModel.brand || 'EV'}
+                                        onChange={(e) => setEditingModel({...editingModel, brand: e.target.value, type: e.target.value === 'BAJAJ' ? 'Bajaj' : (editingModel.type === 'Bajaj' ? 'E-Rickshaw' : editingModel.type)})}
                                         className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-800"
                                     >
-                                        <option>E-Rickshaw</option>
-                                        <option>E-Loader</option>
-                                        <option>E-Bike</option>
+                                        <option value="EV">EV (Rajhans)</option>
+                                        <option value="BAJAJ">Bajaj</option>
                                     </select>
                                 </div>
+                                {(editingModel.brand || 'EV') !== 'BAJAJ' && (
+                                    <div className="space-y-1">
+                                        <label className="text-[10px] font-bold text-slate-400 uppercase">Model Type</label>
+                                        <select 
+                                            value={editingModel.type}
+                                            onChange={(e) => setEditingModel({...editingModel, type: e.target.value})}
+                                            className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-800"
+                                        >
+                                            <option>E-Rickshaw</option>
+                                            <option>E-Loader</option>
+                                            <option>E-Bike</option>
+                                        </select>
+                                    </div>
+                                )}
                             </div>
                             <div className="mt-8">
                                 <button 
