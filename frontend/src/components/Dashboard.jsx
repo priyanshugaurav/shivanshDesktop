@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
     Home as HomeIcon, // Aliased to avoid conflict with Home component
@@ -27,10 +27,15 @@ import SpareAnalytics from './SpareAnalytics';
 
 const Dashboard = () => {
     const { user, logout } = useAuth();
-    const [activeTab, setActiveTab] = useState(() => localStorage.getItem('nexus_activeTab') || 'home');
-    const [visitedTabs, setVisitedTabs] = useState([localStorage.getItem('nexus_activeTab') || 'home']);
+    const [activeTab, setActiveTabState] = useState(() => localStorage.getItem('nexus_activeTab') || 'home');
+    const [visitedTabs, setVisitedTabs] = useState(() => [localStorage.getItem('nexus_activeTab') || 'home']);
     const [sidebarSearch, setSidebarSearch] = useState('');
     const [isThemeMenuOpen, setIsThemeMenuOpen] = useState(false);
+
+    const setActiveTab = useCallback((nextTab) => {
+        setActiveTabState(nextTab);
+        setVisitedTabs(prev => prev.includes(nextTab) ? prev : [...prev, nextTab]);
+    }, []);
 
     // --- THEME STATE ---
     const [currentTheme, setCurrentTheme] = useState(() => localStorage.getItem('nexus_theme') || 'emerald');
@@ -41,7 +46,6 @@ const Dashboard = () => {
 
     useEffect(() => {
         localStorage.setItem('nexus_activeTab', activeTab);
-        setVisitedTabs(prev => prev.includes(activeTab) ? prev : [...prev, activeTab]);
     }, [activeTab]);
 
     const themes = {
@@ -56,7 +60,7 @@ const Dashboard = () => {
     const t = themes[currentTheme];
 
     // --- NAVIGATION DATA ---
-    const allNavGroups = [
+    const allNavGroups = useMemo(() => [
         {
             title: "Management",
             items: [
@@ -76,8 +80,8 @@ const Dashboard = () => {
             title: "Enquiries",
             items: [
                 { id: 'enquiry', label: 'Enquiries', icon: MessageSquare },
-                { id: 'closed_enquiry', label: 'Closed Enquiries', icon: CheckCircle },
                 { id: 'enquiry_stats', label: 'Enquiry Stats', icon: PieChart },
+                { id: 'closed_enquiry', label: 'Closed Enquiries', icon: CheckCircle },
             ]
         },
         {
@@ -95,7 +99,7 @@ const Dashboard = () => {
                 // { id: 'support', label: 'Support', icon: LifeBuoy },
             ]
         }
-    ];
+    ], []);
 
     const filteredNavGroups = useMemo(() => {
         if (!sidebarSearch) return allNavGroups;
@@ -105,7 +109,7 @@ const Dashboard = () => {
                 item.label.toLowerCase().includes(sidebarSearch.toLowerCase())
             )
         })).filter(group => group.items.length > 0);
-    }, [sidebarSearch]);
+    }, [allNavGroups, sidebarSearch]);
 
     // --- CONTENT RENDERING HELPER ---
     const renderContent = () => {

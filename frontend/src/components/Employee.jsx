@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
     Users, Search, Filter, Plus, ChevronRight, Mail, Phone, 
     MapPin, Calendar, DollarSign, TrendingUp, Award, Clock, 
@@ -6,7 +6,7 @@ import {
     Briefcase, CreditCard, ChevronLeft, MoreHorizontal, UserCheck,
     Smartphone, Shield, Building2, Wallet, Target, Zap, UserPlus,
     LayoutGrid, PieChart as PieIcon, Activity, CalendarClock,
-    LogIn, LogOut, Timer, History
+    LogIn, LogOut, Timer, History, Ban, UserX, RotateCcw, RefreshCw
 } from 'lucide-react';
 import { 
     BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
@@ -120,12 +120,55 @@ const PayrollCalendar = ({ month, year, selectedDates, onSelectDate, theme }) =>
     );
 };
 
+const PAST_STATUSES = ['Suspended', 'Terminated', 'Left'];
+const getCurrentISTMonth = () => new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 7);
+const shiftMonthStr = (monthStr, delta) => {
+    const [y, m] = monthStr.split('-').map(Number);
+    const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+    return d.toISOString().slice(0, 7);
+};
+const formatMonthLabel = (monthStr) => {
+    const [y, m] = monthStr.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+};
+const getStatusBadgeStyle = (status) => {
+    switch (status) {
+        case 'Active': return { dot: 'bg-emerald-500 animate-pulse', text: 'text-emerald-700', bg: 'bg-emerald-50 border-emerald-200' };
+        case 'Probation': return { dot: 'bg-blue-500', text: 'text-blue-700', bg: 'bg-blue-50 border-blue-200' };
+        case 'On Leave': return { dot: 'bg-amber-500', text: 'text-amber-700', bg: 'bg-amber-50 border-amber-200' };
+        case 'Suspended': return { dot: 'bg-orange-500', text: 'text-orange-700', bg: 'bg-orange-50 border-orange-200' };
+        case 'Terminated': return { dot: 'bg-rose-600', text: 'text-rose-700', bg: 'bg-rose-50 border-rose-200' };
+        case 'Left': return { dot: 'bg-slate-500', text: 'text-slate-600', bg: 'bg-slate-100 border-slate-200' };
+        default: return { dot: 'bg-slate-400', text: 'text-slate-600', bg: 'bg-slate-50 border-slate-200' };
+    }
+};
+
+const EMPTY_EMPLOYEE_FORM = {
+    personal: { firstName: '', lastName: '', phone: '', email: '', dob: '', bloodGroup: '', address: '' },
+    professional: { role: 'DSE', status: 'Active', location: 'Showroom', joinDate: new Date().toISOString().split('T')[0] },
+    financial: { baseSalary: 0, allowance: 0, incentives: 0, tax: 0 }
+};
+
 const Employee = ({ theme: t }) => {
     const [viewMode, setViewMode] = useState('list'); // 'list' | 'detail' | 'add'
     const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard', 'sales', 'payroll', 'attendance', 'salary_history', 'docs'
     const [employees, setEmployees] = useState([]);
     const [loading, setLoading] = useState(true);
     
+    // Directory Filter & Archive States
+    const [directoryTab, setDirectoryTab] = useState('active'); // 'active' | 'past'
+    const [searchTerm, setSearchTerm] = useState('');
+    const [showFilters, setShowFilters] = useState(false);
+    const [roleFilter, setRoleFilter] = useState('All');
+    const [statusFilter, setStatusFilter] = useState('All');
+
+    // ShivanshApp Attendance States
+    const [attendanceSummary, setAttendanceSummary] = useState(null);
+    const [attMonth, setAttMonth] = useState(getCurrentISTMonth);
+    const [empAttendance, setEmpAttendance] = useState(null);
+    const [loadingAtt, setLoadingAtt] = useState(false);
+    const [syncingPayrollDays, setSyncingPayrollDays] = useState(false);
+
     const [selectedEmp, setSelectedEmp] = useState(null);
     
     // New Salary/Payroll States
@@ -145,11 +188,13 @@ const Employee = ({ theme: t }) => {
     const [deleteConfig, setDeleteConfig] = useState({ id: null, type: '', name: '', recordId: null });
     const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
 
-    const [newEmp, setNewEmp] = useState({
-        personal: { firstName: '', lastName: '', phone: '', email: '', dob: '', bloodGroup: '', address: '' },
-        professional: { role: 'DSE', status: 'Active', location: 'Showroom', joinDate: new Date().toISOString().split('T')[0] },
-        financial: { baseSalary: 0, allowance: 0, incentives: 0, tax: 0 }
-    });
+    // Suspend / Terminate / Status Modal State
+    const [isStatusModalOpen, setIsStatusModalOpen] = useState(false);
+    const [statusTargetEmp, setStatusTargetEmp] = useState(null);
+    const [statusForm, setStatusForm] = useState({ status: 'Suspended', reason: '', syncAppAccess: true });
+    const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+
+    const [newEmp, setNewEmp] = useState(EMPTY_EMPLOYEE_FORM);
 
 
     // --- THEME UTILS ---
@@ -170,67 +215,123 @@ const Employee = ({ theme: t }) => {
 
     // --- MOCK DATA ---
     // --- DATA FETCHING ---
-    const fetchEmployees = async () => {
+    const fetchEmployees = useCallback(async () => {
         try {
-            const res = await fetch('/api/employees', {
-                headers: { 'Authorization': localStorage.getItem('token') }
-            });
-            const data = await res.json();
-            setEmployees(data);
+            const token = localStorage.getItem('token');
+            const [empRes, attRes] = await Promise.all([
+                fetch('/api/employees', { headers: { Authorization: token } }),
+                fetch('/api/employees/attendance-summary', { headers: { Authorization: token } }),
+            ]);
+            const empData = await empRes.json();
+            if (Array.isArray(empData)) setEmployees(empData);
+            if (attRes.ok) {
+                const attData = await attRes.json();
+                setAttendanceSummary(attData);
+            }
             setLoading(false);
         } catch (error) {
             console.error('Error fetching employees:', error);
             setLoading(false);
         }
-    };
+    }, []);
 
-    const fetchSalaryHistory = async (empId) => {
+    const fetchEmployeeAttendance = useCallback(async (empId, monthStr) => {
+        if (!empId) return;
+        setLoadingAtt(true);
+        try {
+            const res = await fetch(`/api/employees/${empId}/attendance?month=${encodeURIComponent(monthStr)}`, {
+                headers: { Authorization: localStorage.getItem('token') }
+            });
+            if (res.ok) {
+                const data = await res.json();
+                setEmpAttendance(data);
+            }
+        } catch (error) {
+            console.error('Error fetching employee attendance:', error);
+        } finally {
+            setLoadingAtt(false);
+        }
+    }, []);
+
+    const fetchSalaryHistory = useCallback(async (empId) => {
         try {
             const res = await fetch(`/api/employees/${empId}/payroll`, {
                 headers: { 'Authorization': localStorage.getItem('token') }
             });
             const data = await res.json();
-            setSalaryHistory(data);
+            if (Array.isArray(data)) setSalaryHistory(data);
         } catch (error) {
             console.error('Error fetching salary history:', error);
         }
-    };
+    }, []);
 
-    const fetchStaffSales = async (firstName, lastName) => {
+    const fetchStaffSales = useCallback(async (firstName, lastName) => {
         setIsLoadingSales(true);
         try {
-            const fullName = `${firstName} ${lastName}`;
-            const res = await fetch(`/api/agreements/staff/${fullName}`, {
+            const fullName = `${firstName || ''} ${lastName || ''}`.trim();
+            const res = await fetch(`/api/agreements/staff/${encodeURIComponent(fullName)}`, {
                 headers: { 'Authorization': localStorage.getItem('token') }
             });
             const data = await res.json();
-            setStaffSales(data);
+            setStaffSales(Array.isArray(data) ? data : []);
         } catch (error) {
             console.error('Error fetching staff sales:', error);
+            setStaffSales([]);
         } finally {
             setIsLoadingSales(false);
         }
-    };
-
-    useEffect(() => {
-        fetchEmployees();
     }, []);
 
     useEffect(() => {
-        if (selectedEmp) {
-            if (activeTab === 'salary_history') fetchSalaryHistory(selectedEmp._id);
-            if (activeTab === 'dashboard' || activeTab === 'sales') {
-                fetchStaffSales(selectedEmp.personal.firstName, selectedEmp.personal.lastName);
-            }
-        }
-    }, [selectedEmp, activeTab]);
+        const timer = setTimeout(() => {
+            fetchEmployees();
+        }, 0);
+        return () => clearTimeout(timer);
+    }, [fetchEmployees]);
 
-    const totalSalary = employees.reduce((acc, curr) => acc + (curr.financial?.baseSalary || 0) + (curr.financial?.allowance || 0), 0);
-    const activeCount = employees.filter(e => e.professional?.status === 'Active').length;
-    const probationCount = employees.filter(e => e.professional?.status === 'Probation').length;
-    const salesCount = employees.filter(e => e.professional?.role === 'DSE').length;
-    const serviceCount = employees.filter(e => e.professional?.role === 'Mechanic' || e.professional?.role === 'Helper').length;
-    const othersCount = employees.length - (salesCount + serviceCount);
+    useEffect(() => {
+        if (!selectedEmp?._id) return;
+        const firstName = selectedEmp.personal?.firstName;
+        const lastName = selectedEmp.personal?.lastName;
+        const empId = selectedEmp._id;
+        const timer = setTimeout(() => {
+            if (activeTab === 'salary_history') {
+                fetchSalaryHistory(empId);
+            }
+            if (activeTab === 'dashboard' || activeTab === 'sales' || activeTab === 'payroll') {
+                fetchStaffSales(firstName, lastName);
+            }
+            if (activeTab === 'dashboard' || activeTab === 'attendance') {
+                fetchEmployeeAttendance(empId, attMonth);
+            }
+        }, 0);
+        return () => clearTimeout(timer);
+    }, [selectedEmp?._id, selectedEmp?.personal?.firstName, selectedEmp?.personal?.lastName, activeTab, attMonth, fetchEmployeeAttendance, fetchSalaryHistory, fetchStaffSales]);
+
+    const activeEmployeesList = employees.filter(e => !PAST_STATUSES.includes(e.professional?.status));
+    const pastEmployeesList = employees.filter(e => PAST_STATUSES.includes(e.professional?.status));
+
+    const totalSalary = activeEmployeesList.reduce((acc, curr) => acc + (curr.financial?.baseSalary || 0) + (curr.financial?.allowance || 0), 0);
+    const activeCount = activeEmployeesList.filter(e => e.professional?.status === 'Active').length;
+    const probationCount = activeEmployeesList.filter(e => e.professional?.status === 'Probation').length;
+    const salesCount = activeEmployeesList.filter(e => e.professional?.role === 'DSE').length;
+    const serviceCount = activeEmployeesList.filter(e => e.professional?.role === 'Mechanic' || e.professional?.role === 'Helper').length;
+
+    const currentDirectoryPool = directoryTab === 'past' ? pastEmployeesList : activeEmployeesList;
+    const filteredEmployees = currentDirectoryPool.filter((emp) => {
+        const q = searchTerm.toLowerCase().trim();
+        const fullName = `${emp.personal?.firstName || ''} ${emp.personal?.lastName || ''}`.toLowerCase();
+        const matchesQuery = !q ||
+            fullName.includes(q) ||
+            String(emp.professional?.employeeId || '').toLowerCase().includes(q) ||
+            String(emp.professional?.role || '').toLowerCase().includes(q) ||
+            String(emp.personal?.phone || '').includes(q) ||
+            String(emp.personal?.email || '').toLowerCase().includes(q);
+        if (!matchesQuery) return false;
+        if (roleFilter !== 'All' && emp.professional?.role !== roleFilter) return false;
+        if (statusFilter !== 'All' && emp.professional?.status !== statusFilter) return false;
+        return true;
+    });
 
     // --- SALES CALCULATIONS ---
     const getMonthlySalesData = () => {
@@ -284,20 +385,6 @@ const Employee = ({ theme: t }) => {
     };
     const realPerformanceData = getRealPerformanceData();
 
-    // Attendance Data Simulation
-    const attendanceGrid = Array(28).fill(null).map((_, i) => {
-        const r = Math.random();
-        return r > 0.8 ? 'off' : r > 0.7 ? 'late' : r > 0.1 ? 'present' : 'absent';
-    });
-
-    const attendanceHistory = Array.from({ length: 15 }, (_, i) => ({
-        date: `Jan ${28 - i}, 2026`,
-        status: Math.random() > 0.9 ? 'Absent' : Math.random() > 0.8 ? 'Late' : 'Present',
-        checkIn: '09:30 AM',
-        checkOut: '06:30 PM',
-        hours: '9h 00m'
-    }));
-
     const handleDeleteEmployee = () => {
         setDeleteConfig({ 
             id: selectedEmp._id, 
@@ -306,6 +393,78 @@ const Employee = ({ theme: t }) => {
         });
         setDeleteConfirmInput('');
         setIsDeleteModalOpen(true);
+    };
+
+    const handleOpenStatusModal = (emp, defaultStatus = 'Suspended') => {
+        setStatusTargetEmp(emp);
+        setStatusForm({
+            status: defaultStatus,
+            reason: emp?.professional?.statusReason || '',
+            syncAppAccess: true,
+        });
+        setIsStatusModalOpen(true);
+    };
+
+    const executeStatusChange = async (e) => {
+        e.preventDefault();
+        if (!statusTargetEmp) return;
+        setIsUpdatingStatus(true);
+        try {
+            const res = await fetch(`/api/employees/${statusTargetEmp._id}/status`, {
+                method: 'PATCH',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': localStorage.getItem('token'),
+                },
+                body: JSON.stringify(statusForm),
+            });
+            const updated = await res.json();
+            if (!res.ok) {
+                alert(updated.message || 'Failed to update status');
+                return;
+            }
+            setIsStatusModalOpen(false);
+            if (selectedEmp?._id === updated._id) {
+                setSelectedEmp(updated);
+            }
+            await fetchEmployees();
+        } catch (err) {
+            console.error('Status update failed:', err);
+            alert('Failed to update employee status');
+        } finally {
+            setIsUpdatingStatus(false);
+        }
+    };
+
+    const handleSyncPayrollDaysFromApp = async () => {
+        if (!selectedEmp?._id) return;
+        setSyncingPayrollDays(true);
+        try {
+            const mIdx = new Date(`${selectedMonth} 1, 2000`).getMonth() + 1;
+            const monthStr = `${selectedYear}-${String(mIdx).padStart(2, '0')}`;
+            const res = await fetch(`/api/employees/${selectedEmp._id}/attendance?month=${encodeURIComponent(monthStr)}`, {
+                headers: { Authorization: localStorage.getItem('token') }
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                alert(data.message || 'Unable to sync app attendance');
+                return;
+            }
+            if (!data.appLinked) {
+                alert('This employee is not matched in ShivanshApp yet (verify matching mobile number or name).');
+                return;
+            }
+            const days = (data.presentDayNumbers || []).map(String);
+            setSelectedDates(days);
+            if (days.length === 0) {
+                alert(`No app check-ins recorded for ${selectedMonth} ${selectedYear}.`);
+            }
+        } catch (err) {
+            console.error('Sync payroll days failed:', err);
+            alert('Failed to sync attendance days');
+        } finally {
+            setSyncingPayrollDays(false);
+        }
     };
 
     const handleDeletePayroll = (recordId) => {
@@ -351,16 +510,33 @@ const Employee = ({ theme: t }) => {
 
     const handleEditProfile = () => {
         setNewEmp({
-            personal: { ...selectedEmp.personal },
-            professional: { ...selectedEmp.professional },
-            financial: { ...selectedEmp.financial }
+            personal: { ...EMPTY_EMPLOYEE_FORM.personal, ...selectedEmp.personal },
+            professional: {
+                ...EMPTY_EMPLOYEE_FORM.professional,
+                ...selectedEmp.professional,
+                joinDate: selectedEmp.professional?.joinDate
+                    ? new Date(selectedEmp.professional.joinDate).toISOString().split('T')[0]
+                    : new Date().toISOString().split('T')[0],
+            },
+            financial: { ...EMPTY_EMPLOYEE_FORM.financial, ...selectedEmp.financial }
         });
         setViewMode('add'); // Reusing the add screen for editing
+    };
+
+    const handleStartAddEmployee = () => {
+        setSelectedEmp(null);
+        setNewEmp({
+            personal: { ...EMPTY_EMPLOYEE_FORM.personal },
+            professional: { ...EMPTY_EMPLOYEE_FORM.professional, joinDate: new Date().toISOString().split('T')[0] },
+            financial: { ...EMPTY_EMPLOYEE_FORM.financial }
+        });
+        setViewMode('add');
     };
 
     // --- HANDLERS ---
     const handleViewDetail = (emp) => {
         setSelectedEmp(emp);
+        setEmpAttendance(null);
         setViewMode('detail');
         setActiveTab('dashboard');
     };
@@ -368,6 +544,7 @@ const Employee = ({ theme: t }) => {
     const handleBack = () => {
         setViewMode('list');
         setSelectedEmp(null);
+        setEmpAttendance(null);
     };
 
     const handleSaveEmployee = async () => {
@@ -381,17 +558,41 @@ const Employee = ({ theme: t }) => {
                 body: JSON.stringify(newEmp)
             });
             if (res.ok) {
-                const savedEmp = await res.json();
-                setEmployees([savedEmp, ...employees]);
+                await fetchEmployees();
                 setViewMode('list');
                 setNewEmp({
-                    personal: { firstName: '', lastName: '', phone: '', email: '', dob: '', bloodGroup: '', address: '' },
-                    professional: { role: 'DSE', status: 'Active', location: 'Showroom', joinDate: new Date().toISOString().split('T')[0] },
-                    financial: { baseSalary: 0, allowance: 0, incentives: 0, tax: 0 }
+                    personal: { ...EMPTY_EMPLOYEE_FORM.personal },
+                    professional: { ...EMPTY_EMPLOYEE_FORM.professional, joinDate: new Date().toISOString().split('T')[0] },
+                    financial: { ...EMPTY_EMPLOYEE_FORM.financial }
                 });
             }
         } catch (error) {
             console.error('Error saving employee:', error);
+        }
+    };
+
+    const handleUpdateEmployee = async () => {
+        if (!selectedEmp?._id) return;
+        try {
+            const res = await fetch(`/api/employees/${selectedEmp._id}`, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': localStorage.getItem('token')
+                },
+                body: JSON.stringify(newEmp)
+            });
+            if (res.ok) {
+                const updated = await res.json();
+                setSelectedEmp(updated);
+                setViewMode('detail');
+                fetchEmployees();
+            } else {
+                const err = await res.json();
+                alert(err.message || 'Failed to update employee');
+            }
+        } catch (error) {
+            console.error('Error updating employee:', error);
         }
     };
 
@@ -401,7 +602,6 @@ const Employee = ({ theme: t }) => {
         try {
             const monthIndex = new Date(`${selectedMonth} 1, 2000`).getMonth();
             const totalDaysInMonth = new Date(selectedYear, monthIndex + 1, 0).getDate();
-            const payableDays = selectedDates.length || totalDaysInMonth; // default to full month if no dates selected for backwards compatibility, or maybe just what they selected? Let's use what they selected. Wait, if they select nothing, should it be 0? The plan said we default to none or all. Actually let's use selectedDates.length.
             
             // Pro-rated calculation
             const proRatedBase = selectedDates.length > 0 ? (selectedEmp.financial.baseSalary / totalDaysInMonth) * selectedDates.length : selectedEmp.financial.baseSalary;
@@ -458,13 +658,117 @@ const Employee = ({ theme: t }) => {
         setActiveTab('attendance');
     };
 
+    const renderStatusModal = () => {
+        if (!isStatusModalOpen || !statusTargetEmp) return null;
+        return (
+            <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 sm:p-6">
+                <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={() => setIsStatusModalOpen(false)} />
+                <form onSubmit={executeStatusChange} className="relative bg-white w-full max-w-md rounded-[2rem] shadow-2xl border border-slate-100 overflow-hidden p-7 space-y-5">
+                    <div className="flex items-start gap-4">
+                        <div className={`p-3 rounded-2xl ${statusForm.status === 'Terminated' ? 'bg-rose-50 text-rose-600' : statusForm.status === 'Suspended' ? 'bg-orange-50 text-orange-600' : 'bg-emerald-50 text-emerald-600'}`}>
+                            {statusForm.status === 'Terminated' ? <UserX size={24} /> : statusForm.status === 'Suspended' ? <Ban size={24} /> : <RotateCcw size={24} />}
+                        </div>
+                        <div>
+                            <h3 className="text-lg font-black text-slate-900">Manage Staff ID Status</h3>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                                {statusTargetEmp.personal?.firstName} {statusTargetEmp.personal?.lastName} ({statusTargetEmp.professional?.employeeId})
+                            </p>
+                        </div>
+                    </div>
+
+                    <div className="space-y-2">
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">New Status</label>
+                        <div className="grid grid-cols-2 gap-2">
+                            {['Active', 'Suspended', 'Terminated', 'Left'].map((st) => (
+                                <button
+                                    key={st}
+                                    type="button"
+                                    onClick={() => setStatusForm((prev) => ({ ...prev, status: st }))}
+                                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border text-left transition-all ${
+                                        statusForm.status === st
+                                            ? st === 'Terminated'
+                                                ? 'bg-rose-600 text-white border-rose-600 shadow'
+                                                : st === 'Suspended'
+                                                ? 'bg-orange-500 text-white border-orange-500 shadow'
+                                                : st === 'Left'
+                                                ? 'bg-slate-800 text-white border-slate-800 shadow'
+                                                : 'bg-emerald-600 text-white border-emerald-600 shadow'
+                                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                    }`}
+                                >
+                                    {st === 'Active' ? '✓ Reactivate (Active)' : st === 'Suspended' ? '⏸ Suspend ID' : st === 'Terminated' ? '✕ Terminate ID' : '→ Left Company'}
+                                </button>
+                            ))}
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                            {PAST_STATUSES.includes(statusForm.status)
+                                ? 'Employee will be moved to the Past & Inactive Staff directory and excluded from active payroll.'
+                                : 'Employee will return to the Active Workforce directory.'}
+                        </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Reason / Remark</label>
+                        <input
+                            type="text"
+                            value={statusForm.reason}
+                            onChange={(e) => setStatusForm((prev) => ({ ...prev, reason: e.target.value }))}
+                            placeholder={statusForm.status === 'Terminated' ? 'e.g. Contract ended / Policy violation' : statusForm.status === 'Suspended' ? 'e.g. Pending enquiry / Unauthorized absence' : 'Optional remark'}
+                            className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-700 outline-none focus:bg-white focus:border-slate-400"
+                        />
+                    </div>
+
+                    <label className="flex items-center gap-2.5 p-3 bg-slate-50 rounded-xl border border-slate-200 cursor-pointer">
+                        <input
+                            type="checkbox"
+                            checked={statusForm.syncAppAccess}
+                            onChange={(e) => setStatusForm((prev) => ({ ...prev, syncAppAccess: e.target.checked }))}
+                            className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        />
+                        <span className="text-xs font-semibold text-slate-700">
+                            Also {PAST_STATUSES.includes(statusForm.status) ? 'disable' : 'enable'} mobile ShivanshApp access (if linked)
+                        </span>
+                    </label>
+
+                    <div className="grid grid-cols-2 gap-3 pt-2">
+                        <button
+                            type="button"
+                            onClick={() => setIsStatusModalOpen(false)}
+                            className="py-2.5 rounded-xl text-xs font-bold text-slate-500 bg-slate-100 hover:bg-slate-200 transition-colors"
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            type="submit"
+                            disabled={isUpdatingStatus}
+                            className={`py-2.5 rounded-xl text-xs font-bold text-white shadow transition-all ${
+                                statusForm.status === 'Terminated'
+                                    ? 'bg-rose-600 hover:bg-rose-700'
+                                    : statusForm.status === 'Suspended'
+                                    ? 'bg-orange-500 hover:bg-orange-600'
+                                    : 'bg-slate-900 hover:bg-slate-800'
+                            }`}
+                        >
+                            {isUpdatingStatus ? 'Updating...' : `Confirm ${statusForm.status}`}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        );
+    };
+
     // --- 1. VIEW: EMPLOYEE LIST ---
     if (viewMode === 'list') {
+        const appTodayRate = attendanceSummary?.summary?.todayRate ?? 0;
+        const appPresentToday = attendanceSummary?.summary?.presentTodayAllAppStaff ?? 0;
+        const appTotalStaff = attendanceSummary?.summary?.activeAppStaffCount ?? 0;
+        const appMonthAvg = attendanceSummary?.summary?.monthRateAvg ?? 0;
+
         return (
             <div className="space-y-6 animate-in fade-in duration-300 pb-20">
+                {renderStatusModal()}
                 
                 {/* --- BENTO GRID STATS --- */}
-                {/* Added mb-6 margin bottom as requested for spacing */}
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
                     
                     {/* 1. Workforce Hero */}
@@ -473,26 +777,32 @@ const Employee = ({ theme: t }) => {
                         <div className="relative z-10">
                             <div className="flex items-center gap-2 mb-2 opacity-90">
                                 <Users size={16} />
-                                <span className="text-xs font-bold uppercase tracking-widest">Total Workforce</span>
+                                <span className="text-xs font-bold uppercase tracking-widest">Active Workforce</span>
                             </div>
-                            <p className="text-4xl font-black">{employees.length} <span className="text-lg font-medium opacity-70">Employees</span></p>
-                            <div className="flex gap-3 mt-4">
+                            <p className="text-4xl font-black">{activeEmployeesList.length} <span className="text-lg font-medium opacity-70">Active Staff</span></p>
+                            <div className="flex flex-wrap gap-2 mt-4">
                                 <span className="bg-white/20 px-3 py-1 rounded-xl text-[10px] font-bold backdrop-blur-sm flex items-center gap-1">
-                                    <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse"></span> {activeCount} Active
+                                    <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse"></span> {activeCount} Regular
                                 </span>
-                                <span className="bg-white/20 px-3 py-1 rounded-xl text-[10px] font-bold backdrop-blur-sm">{employees.length - activeCount} Other</span>
+                                <span className="bg-white/20 px-3 py-1 rounded-xl text-[10px] font-bold backdrop-blur-sm">
+                                    {pastEmployeesList.length} Past / Suspended
+                                </span>
+                                <span className="bg-white/20 px-3 py-1 rounded-xl text-[10px] font-bold backdrop-blur-sm">
+                                    App MTD: {appMonthAvg}%
+                                </span>
                             </div>
                         </div>
-                        <div className="hidden sm:block p-4 bg-white/10 rounded-2xl backdrop-blur-md border border-white/10">
-                            <CircularProgress percentage={92} color="white" size={60} stroke={6} />
-                            <p className="text-[9px] font-bold text-center mt-2 uppercase tracking-wider">Present</p>
+                        <div className="hidden sm:flex flex-col items-center p-4 bg-white/10 rounded-2xl backdrop-blur-md border border-white/10 min-w-[100px]">
+                            <CircularProgress percentage={appTodayRate} color="white" size={60} stroke={6} />
+                            <p className="text-[9px] font-bold text-center mt-2 uppercase tracking-wider">App Present</p>
+                            <p className="text-[9px] opacity-80 font-mono">{appPresentToday}/{appTotalStaff} Today</p>
                         </div>
                     </div>
 
                     {/* 2. Department Split */}
                     <div className="p-6 rounded-[2rem] bg-white border border-slate-200/60 shadow-sm flex flex-col justify-between group hover:border-slate-300 transition-all">
                         <div className="flex justify-between items-start mb-4">
-                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Department Split</p>
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Active Dept. Split</p>
                             <div className="p-2 bg-slate-50 rounded-xl text-slate-400"><LayoutGrid size={16} /></div>
                         </div>
                         <div className="space-y-3">
@@ -501,7 +811,7 @@ const Employee = ({ theme: t }) => {
                                     <span>Sales (DSE)</span> <span>{salesCount}</span>
                                 </div>
                                 <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
-                                    <div className={`h-full ${t.primary} transition-all duration-1000`} style={{ width: `${(salesCount / (employees.length || 1)) * 100}%` }}></div>
+                                    <div className={`h-full ${t.primary} transition-all duration-1000`} style={{ width: `${(salesCount / (activeEmployeesList.length || 1)) * 100}%` }}></div>
                                 </div>
                             </div>
                             <div>
@@ -509,7 +819,7 @@ const Employee = ({ theme: t }) => {
                                     <span>Service & Ops</span> <span>{serviceCount}</span>
                                 </div>
                                 <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
-                                    <div className="h-full bg-amber-500 transition-all duration-1000" style={{ width: `${(serviceCount / (employees.length || 1)) * 100}%` }}></div>
+                                    <div className="h-full bg-amber-500 transition-all duration-1000" style={{ width: `${(serviceCount / (activeEmployeesList.length || 1)) * 100}%` }}></div>
                                 </div>
                             </div>
                         </div>
@@ -519,7 +829,7 @@ const Employee = ({ theme: t }) => {
                     <div className="flex flex-col gap-4">
                         <div className="flex-1 p-5 rounded-[1.5rem] bg-slate-900 text-white shadow-lg relative overflow-hidden flex items-center justify-between">
                             <div>
-                                <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Payroll Est.</p>
+                                <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Active Payroll Est.</p>
                                 <p className="text-xl font-black mt-0.5">₹ {(totalSalary / 100000).toFixed(2)} L</p>
                             </div>
                             <div className="p-2.5 bg-white/10 rounded-full backdrop-blur-md">
@@ -539,23 +849,87 @@ const Employee = ({ theme: t }) => {
                     </div>
                 </div>
 
-                {/* Filters & Actions */}
-                <div className="flex flex-col sm:flex-row justify-between items-center gap-4">
-                    <div className="relative w-full sm:w-80 group">
-                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-slate-600 transition-colors" size={16} />
-                        <input 
-                            type="text" 
-                            placeholder="Search by name, role or ID..." 
-                            className="w-full pl-10 pr-4 py-3 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-100 focus:border-slate-300 transition-all shadow-sm"
-                        />
+                {/* Directory Tabs & Search Controls */}
+                <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-4">
+                    <div className="flex flex-wrap items-center gap-3">
+                        <div className="flex bg-white border border-slate-200 p-1 rounded-xl shadow-sm">
+                            <button
+                                onClick={() => { setDirectoryTab('active'); setStatusFilter('All'); }}
+                                className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+                                    directoryTab === 'active' ? `${t.primary} text-white shadow-sm` : 'text-slate-500 hover:bg-slate-50'
+                                }`}
+                            >
+                                Active Staff ({activeEmployeesList.length})
+                            </button>
+                            <button
+                                onClick={() => { setDirectoryTab('past'); setStatusFilter('All'); }}
+                                className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+                                    directoryTab === 'past' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-500 hover:bg-slate-50'
+                                }`}
+                            >
+                                Past / Suspended ({pastEmployeesList.length})
+                            </button>
+                        </div>
+
+                        <div className="relative w-full sm:w-72 group">
+                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-slate-600 transition-colors" size={16} />
+                            <input 
+                                type="text"
+                                value={searchTerm}
+                                onChange={(e) => setSearchTerm(e.target.value)}
+                                placeholder="Search by name, role, phone or ID..." 
+                                className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-100 focus:border-slate-300 transition-all shadow-sm"
+                            />
+                        </div>
                     </div>
-                    <div className="flex gap-2 w-full sm:w-auto">
-                        <button className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50 transition-all shadow-sm">
+
+                    <div className="flex flex-wrap items-center gap-2">
+                        {showFilters && (
+                            <>
+                                <select
+                                    value={roleFilter}
+                                    onChange={(e) => setRoleFilter(e.target.value)}
+                                    className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-600 outline-none"
+                                >
+                                    <option value="All">All Roles</option>
+                                    <option value="DSE">DSE (Sales)</option>
+                                    <option value="Manager">Manager</option>
+                                    <option value="Mechanic">Mechanic</option>
+                                    <option value="Helper">Helper</option>
+                                </select>
+                                <select
+                                    value={statusFilter}
+                                    onChange={(e) => setStatusFilter(e.target.value)}
+                                    className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-600 outline-none"
+                                >
+                                    <option value="All">All Statuses</option>
+                                    {(directoryTab === 'active'
+                                        ? ['Active', 'Probation', 'On Leave']
+                                        : ['Suspended', 'Terminated', 'Left']
+                                    ).map((st) => (
+                                        <option key={st} value={st}>{st}</option>
+                                    ))}
+                                </select>
+                            </>
+                        )}
+                        <button
+                            onClick={() => setShowFilters((s) => !s)}
+                            className={`flex items-center justify-center gap-2 px-4 py-2.5 bg-white border rounded-xl text-xs font-bold transition-all shadow-sm ${
+                                showFilters ? 'border-slate-400 text-slate-900 bg-slate-50' : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                            }`}
+                        >
                             <Filter size={14} /> Filters
                         </button>
+                        <button
+                            onClick={fetchEmployees}
+                            className="p-2.5 bg-white border border-slate-200 rounded-xl text-slate-500 hover:text-slate-900 shadow-sm"
+                            title="Refresh Staff & App Attendance"
+                        >
+                            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+                        </button>
                         <button 
-                            onClick={() => setViewMode('add')}
-                            className={`flex items-center gap-2 px-4 py-2 text-xs font-bold text-white rounded-lg shadow-md hover:shadow-lg hover:-translate-y-0.5 transition-all ${t.primary}`}
+                            onClick={handleStartAddEmployee}
+                            className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-white rounded-xl shadow-md hover:shadow-lg hover:-translate-y-0.5 transition-all ${t.primary}`}
                         >
                             <Plus size={14} /> Add Employee
                         </button>
@@ -563,73 +937,158 @@ const Employee = ({ theme: t }) => {
                 </div>
 
                 {/* Directory Table */}
-                <div className="bg-white border border-slate-200/60 rounded-[1.5rem] shadow-sm overflow-hidden">
-                    <table className="w-full text-left border-collapse">
-                        <thead>
-                            <tr className="bg-slate-50/50 border-b border-slate-100">
-                                <th className="py-4 px-6 text-[10px] font-bold uppercase text-slate-400 tracking-wider">Employee Details</th>
-                                <th className="py-4 px-6 text-[10px] font-bold uppercase text-slate-400 tracking-wider">Role & Status</th>
-                                <th className="py-4 px-6 text-[10px] font-bold uppercase text-slate-400 tracking-wider">Contact Info</th>
-                                <th className="py-4 px-6 text-[10px] font-bold uppercase text-slate-400 tracking-wider text-right">Revenue Stats</th>
-                                <th className="py-4 px-6 text-[10px] font-bold uppercase text-slate-400 tracking-wider text-center">Action</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                            {employees.map((emp, idx) => (
-                                <tr 
-                                    key={emp._id} 
-                                    onClick={() => handleViewDetail(emp)}
-                                    className="group hover:bg-slate-50/50 transition-colors cursor-pointer"
-                                >
-                                    <td className="py-4 px-6">
-                                        <div className="flex items-center gap-4">
-                                            <div className={`w-12 h-12 rounded-2xl flex items-center justify-center text-sm font-black text-white shadow-md group-hover:scale-105 transition-transform ${
-                                                ['bg-indigo-500', 'bg-rose-500', 'bg-emerald-500', 'bg-amber-500'][idx % 4]
-                                            }`}>
-                                                {emp.personal.firstName.substring(0, 2).toUpperCase()}
-                                            </div>
-                                            <div>
-                                                <p className="text-sm font-bold text-slate-900 group-hover:text-indigo-600 transition-colors">
-                                                    {emp.personal.firstName} {emp.personal.lastName}
-                                                </p>
-                                                <p className="text-[10px] text-slate-400 font-mono font-medium mt-0.5">{emp.professional.employeeId}</p>
-                                            </div>
-                                        </div>
-                                    </td>
-                                    <td className="py-4 px-6">
-                                        <p className="text-xs font-bold text-slate-700">{emp.professional.role}</p>
-                                        <div className="flex items-center gap-1.5 mt-1.5">
-                                            <span className={`w-2 h-2 rounded-full ${emp.professional.status === 'Active' ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`}></span>
-                                            <span className={`text-[10px] font-bold uppercase ${emp.professional.status === 'Active' ? 'text-emerald-600' : 'text-amber-600'}`}>{emp.professional.status}</span>
-                                        </div>
-                                    </td>
-                                    <td className="py-4 px-6">
-                                        <div className="flex flex-col gap-1.5">
-                                            <div className="flex items-center gap-2 text-[11px] font-medium text-slate-500 hover:text-slate-800 transition-colors">
-                                                <Mail size={12} className="text-slate-300"/> {emp.personal.email || 'N/A'}
-                                            </div>
-                                            <div className="flex items-center gap-2 text-[11px] font-medium text-slate-500 hover:text-slate-800 transition-colors">
-                                                <Phone size={12} className="text-slate-300"/> {emp.personal.phone}
-                                            </div>
-                                        </div>
-                                    </td>
-                                    <td className="py-4 px-6 text-right">
-                                        <p className="text-sm font-black text-slate-900">₹{(emp.financial.baseSalary + emp.financial.allowance + (emp.financial.incentives || 0)).toLocaleString()}</p>
-                                        <p className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded-md inline-block mt-1">
-                                            Tax: ₹{emp.financial.tax}
-                                        </p>
-                                    </td>
-                                    <td className="py-4 px-6 text-center">
-                                        <button className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-white hover:shadow-sm border border-transparent hover:border-slate-200 transition-all">
-                                            <ChevronRight size={18} />
-                                        </button>
-                                    </td>
+                <div className="bg-white border border-slate-200/60 rounded-[1.5rem] shadow-sm overflow-hidden relative">
+                    {loading && (
+                        <div className="p-12 text-center text-xs font-bold text-slate-400 uppercase tracking-widest">
+                            Loading Workforce & ShivanshApp Attendance...
+                        </div>
+                    )}
+                    {!loading && (
+                        <table className="w-full text-left border-collapse">
+                            <thead>
+                                <tr className="bg-slate-50/50 border-b border-slate-100">
+                                    <th className="py-4 px-6 text-[10px] font-bold uppercase text-slate-400 tracking-wider">Employee Details</th>
+                                    <th className="py-4 px-6 text-[10px] font-bold uppercase text-slate-400 tracking-wider">Role & Status</th>
+                                    <th className="py-4 px-6 text-[10px] font-bold uppercase text-slate-400 tracking-wider">App Attendance</th>
+                                    <th className="py-4 px-6 text-[10px] font-bold uppercase text-slate-400 tracking-wider">Contact Info</th>
+                                    <th className="py-4 px-6 text-[10px] font-bold uppercase text-slate-400 tracking-wider text-right">Base Pay</th>
+                                    <th className="py-4 px-6 text-[10px] font-bold uppercase text-slate-400 tracking-wider text-center">Actions</th>
                                 </tr>
-                            ))}
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                                {filteredEmployees.length === 0 ? (
+                                    <tr>
+                                        <td colSpan="6" className="py-16 text-center text-xs font-bold text-slate-400 uppercase tracking-wider">
+                                            {directoryTab === 'past'
+                                                ? 'No suspended, terminated, or past employees.'
+                                                : 'No matching employees found.'}
+                                        </td>
+                                    </tr>
+                                ) : (
+                                    filteredEmployees.map((emp, idx) => {
+                                        const stStyle = getStatusBadgeStyle(emp.professional?.status);
+                                        const attInfo = attendanceSummary?.byEmployeeId?.[emp._id];
+                                        const isPast = PAST_STATUSES.includes(emp.professional?.status);
 
-                        </tbody>
-                    </table>
+                                        return (
+                                            <tr 
+                                                key={emp._id} 
+                                                onClick={() => handleViewDetail(emp)}
+                                                className="group hover:bg-slate-50/50 transition-colors cursor-pointer"
+                                            >
+                                                <td className="py-4 px-6">
+                                                    <div className="flex items-center gap-4">
+                                                        <div className={`w-12 h-12 rounded-2xl flex items-center justify-center text-sm font-black text-white shadow-md group-hover:scale-105 transition-transform ${
+                                                            isPast
+                                                                ? 'bg-slate-400'
+                                                                : ['bg-indigo-500', 'bg-rose-500', 'bg-emerald-500', 'bg-amber-500'][idx % 4]
+                                                        }`}>
+                                                            {emp.personal.firstName.substring(0, 2).toUpperCase()}
+                                                        </div>
+                                                        <div>
+                                                            <p className="text-sm font-bold text-slate-900 group-hover:text-indigo-600 transition-colors">
+                                                                {emp.personal.firstName} {emp.personal.lastName}
+                                                            </p>
+                                                            <p className="text-[10px] text-slate-400 font-mono font-medium mt-0.5">{emp.professional.employeeId}</p>
+                                                        </div>
+                                                    </div>
+                                                </td>
+                                                <td className="py-4 px-6">
+                                                    <p className="text-xs font-bold text-slate-700">{emp.professional.role}</p>
+                                                    <div className={`inline-flex items-center gap-1.5 mt-1.5 px-2 py-0.5 rounded-full border ${stStyle.bg}`}>
+                                                        <span className={`w-1.5 h-1.5 rounded-full ${stStyle.dot}`}></span>
+                                                        <span className={`text-[10px] font-bold uppercase ${stStyle.text}`}>{emp.professional.status}</span>
+                                                    </div>
+                                                    {emp.professional?.statusReason && isPast && (
+                                                        <p className="text-[10px] text-slate-400 mt-1 max-w-[160px] truncate">{emp.professional.statusReason}</p>
+                                                    )}
+                                                </td>
+                                                <td className="py-4 px-6">
+                                                    {attInfo?.appLinked ? (
+                                                        <div className="space-y-1">
+                                                            {attInfo.todayRecord ? (
+                                                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                                                                    ✓ In @ {attInfo.todayRecord.checkInTime} ({attInfo.todayRecord.hub_name || 'Hub'})
+                                                                </span>
+                                                            ) : (
+                                                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-bold">
+                                                                    Absent Today
+                                                                </span>
+                                                            )}
+                                                            <p className="text-[10px] font-semibold text-slate-500">
+                                                                {attInfo.monthPresentDays}d this month ({attInfo.monthRate}%)
+                                                            </p>
+                                                        </div>
+                                                    ) : (
+                                                        <span className="text-[10px] font-medium text-slate-400 italic">Not on App</span>
+                                                    )}
+                                                </td>
+                                                <td className="py-4 px-6">
+                                                    <div className="flex flex-col gap-1.5">
+                                                        <div className="flex items-center gap-2 text-[11px] font-medium text-slate-500 hover:text-slate-800 transition-colors">
+                                                            <Mail size={12} className="text-slate-300"/> {emp.personal.email || 'N/A'}
+                                                        </div>
+                                                        <div className="flex items-center gap-2 text-[11px] font-medium text-slate-500 hover:text-slate-800 transition-colors">
+                                                            <Phone size={12} className="text-slate-300"/> {emp.personal.phone}
+                                                        </div>
+                                                    </div>
+                                                </td>
+                                                <td className="py-4 px-6 text-right">
+                                                    <p className="text-sm font-black text-slate-900">₹{(emp.financial.baseSalary + emp.financial.allowance + (emp.financial.incentives || 0)).toLocaleString()}</p>
+                                                    <p className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded-md inline-block mt-1">
+                                                        Tax: ₹{emp.financial.tax}
+                                                    </p>
+                                                </td>
+                                                <td className="py-4 px-6 text-center" onClick={(e) => e.stopPropagation()}>
+                                                    <div className="inline-flex items-center gap-1">
+                                                        {isPast ? (
+                                                            <button
+                                                                onClick={() => handleOpenStatusModal(emp, 'Active')}
+                                                                className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-[10px] font-bold"
+                                                                title="Reactivate Staff ID"
+                                                            >
+                                                                Reactivate
+                                                            </button>
+                                                        ) : (
+                                                            <button
+                                                                onClick={() => handleOpenStatusModal(emp, 'Suspended')}
+                                                                className="p-2 rounded-xl text-slate-400 hover:text-orange-600 hover:bg-orange-50 transition-all"
+                                                                title="Suspend or Terminate ID"
+                                                            >
+                                                                <Ban size={15} />
+                                                            </button>
+                                                        )}
+                                                        <button
+                                                            onClick={() => handleViewDetail(emp)}
+                                                            className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-white hover:shadow-sm border border-transparent hover:border-slate-200 transition-all"
+                                                        >
+                                                            <ChevronRight size={18} />
+                                                        </button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })
+                                )}
+                            </tbody>
+                        </table>
+                    )}
                 </div>
+
+                {/* Unlinked ShivanshApp Field Staff Notice */}
+                {attendanceSummary?.unlinkedAppUsers?.length > 0 && (
+                    <div className="bg-white border border-slate-200/80 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 text-xs font-bold text-slate-600">
+                            <Smartphone size={16} className="text-emerald-600" />
+                            <span>Active on ShivanshApp (Not in Payroll Registry):</span>
+                            {attendanceSummary.unlinkedAppUsers.map((u) => (
+                                <span key={u.id} className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-semibold">
+                                    {u.name} · {u.mobile} ({u.monthPresentDays}d{u.todayPresent ? ' · Today In' : ''})
+                                </span>
+                            ))}
+                        </div>
+                    </div>
+                )}
             </div>
         );
     }
@@ -648,29 +1107,9 @@ const Employee = ({ theme: t }) => {
     }
 
     // --- 2. VIEW: EMPLOYEE DETAILS ---
-    const handleUpdateEmployee = async () => {
-        try {
-            const res = await fetch(`/api/employees/${selectedEmp._id}`, {
-                method: 'PUT',
-                headers: { 
-                    'Content-Type': 'application/json',
-                    'Authorization': localStorage.getItem('token')
-                },
-                body: JSON.stringify(newEmp)
-            });
-            if (res.ok) {
-                const updated = await res.json();
-                setSelectedEmp(updated);
-                setViewMode('detail');
-                fetchEmployees();
-            }
-        } catch (error) {
-            console.error('Error updating employee:', error);
-        }
-    };
-
     return (
         <div className={`min-h-screen ${t.bg} p-4 sm:p-8 font-sans selection:bg-indigo-100 selection:text-indigo-900`}>
+            {renderStatusModal()}
             {/* Custom Delete Modal */}
             {isDeleteModalOpen && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6">
@@ -734,10 +1173,34 @@ const Employee = ({ theme: t }) => {
                         <span className="text-[10px] font-medium text-slate-400">{selectedEmp.professional.location}</span>
                     </div>
                 </div>
-                <div className="ml-auto flex gap-2">
+                <div className="ml-auto flex flex-wrap gap-2">
+                    {PAST_STATUSES.includes(selectedEmp.professional?.status) ? (
+                        <button
+                            onClick={() => handleOpenStatusModal(selectedEmp, 'Active')}
+                            className="px-4 py-2 rounded-xl text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-all flex items-center gap-1.5"
+                        >
+                            <RotateCcw size={14} /> Reactivate ID
+                        </button>
+                    ) : (
+                        <>
+                            <button
+                                onClick={() => handleOpenStatusModal(selectedEmp, 'Suspended')}
+                                className="px-4 py-2 rounded-xl text-[11px] font-bold bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100 transition-all flex items-center gap-1.5"
+                            >
+                                <Ban size={14} /> Suspend
+                            </button>
+                            <button
+                                onClick={() => handleOpenStatusModal(selectedEmp, 'Terminated')}
+                                className="px-4 py-2 rounded-xl text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition-all flex items-center gap-1.5"
+                            >
+                                <UserX size={14} /> Terminate
+                            </button>
+                        </>
+                    )}
                     <button 
                         onClick={handleDeleteEmployee}
                         className="p-2.5 rounded-xl text-rose-400 hover:bg-rose-50 hover:text-rose-600 transition-all border border-transparent hover:border-rose-100"
+                        title="Permanently Delete Record"
                     >
                         <XCircle size={18} />
                     </button>
@@ -872,18 +1335,30 @@ const Employee = ({ theme: t }) => {
                                 {/* 1. Attendance Card */}
                                 <div className="bg-white p-5 rounded-[2rem] border border-slate-200/60 shadow-sm flex flex-col justify-between">
                                     <div className="flex justify-between items-center mb-3">
-                                        <h3 className="text-xs font-bold text-slate-900">Attendance</h3>
-                                        <span className="text-[9px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full">96%</span>
+                                        <h3 className="text-xs font-bold text-slate-900">App Attendance (14d)</h3>
+                                        <span className="text-[9px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full">
+                                            {empAttendance?.appLinked ? `${empAttendance.summary?.attendanceRate ?? 0}%` : 'Not Linked'}
+                                        </span>
                                     </div>
-                                    <div className="grid grid-cols-7 gap-1.5">
-                                        {attendanceGrid.slice(0, 14).map((status, i) => (
-                                            <div key={i} className={`w-full aspect-square rounded-full ${
-                                                status === 'present' ? 'bg-emerald-400' :
-                                                status === 'absent' ? 'bg-rose-400' :
-                                                status === 'late' ? 'bg-amber-400' : 'bg-slate-200'
-                                            }`}></div>
-                                        ))}
-                                    </div>
+                                    {empAttendance?.appLinked && empAttendance.recent28 ? (
+                                        <div className="grid grid-cols-7 gap-1.5">
+                                            {empAttendance.recent28.slice(-14).map((item, i) => (
+                                                <div
+                                                    key={item.date || i}
+                                                    title={`${item.date}: ${item.status}`}
+                                                    className={`w-full aspect-square rounded-full ${
+                                                        item.status === 'present' || item.status === 'checked_out'
+                                                            ? 'bg-emerald-400'
+                                                            : 'bg-slate-200'
+                                                    }`}
+                                                ></div>
+                                            ))}
+                                        </div>
+                                    ) : (
+                                        <p className="text-[11px] text-slate-400 py-3">
+                                            No ShivanshApp attendance linked yet for {selectedEmp.personal?.phone}.
+                                        </p>
+                                    )}
                                     <button 
                                         onClick={handleViewHistory}
                                         className="w-full mt-3 py-2 rounded-xl text-[10px] font-bold text-slate-500 hover:text-slate-800 border border-dashed border-slate-200 hover:bg-slate-50 transition-colors"
@@ -923,39 +1398,82 @@ const Employee = ({ theme: t }) => {
                     {activeTab === 'attendance' && (
                         <div className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
                             
+                            {/* App Sync Banner */}
+                            <div className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
+                                empAttendance?.appLinked
+                                    ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                                    : 'bg-amber-50/70 border-amber-200 text-amber-900'
+                            }`}>
+                                <div className="flex items-center gap-3">
+                                    <Smartphone size={18} />
+                                    <div className="text-xs">
+                                        {empAttendance?.appLinked ? (
+                                            <>
+                                                <span className="font-bold">Synced with ShivanshApp</span>
+                                                <span className="opacity-75 ml-2">
+                                                    Code: {empAttendance.appUser?.employee_code} • Mobile: {empAttendance.appUser?.mobile}
+                                                    {empAttendance.appUser?.device_name ? ` • ${empAttendance.appUser.device_name}` : ''}
+                                                </span>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <span className="font-bold">App Account Not Matched</span>
+                                                <span className="opacity-75 ml-2">
+                                                    Matches automatically when phone ({selectedEmp.personal?.phone}) or full name exists in ShivanshApp.
+                                                </span>
+                                            </>
+                                        )}
+                                    </div>
+                                </div>
+                                <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-white/80">
+                                    {loadingAtt ? 'Syncing...' : `Rate: ${empAttendance?.summary?.attendanceRate ?? 0}%`}
+                                </span>
+                            </div>
+
                             {/* Calendar / Summary Stats */}
                             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                                 <div className="bg-emerald-50 p-4 rounded-2xl border border-emerald-100">
-                                    <p className="text-[10px] font-bold text-emerald-600 uppercase">Present</p>
-                                    <p className="text-2xl font-black text-emerald-900 mt-1">24</p>
+                                    <p className="text-[10px] font-bold text-emerald-600 uppercase">Present Days</p>
+                                    <p className="text-2xl font-black text-emerald-900 mt-1">{empAttendance?.summary?.presentDays ?? 0}</p>
                                 </div>
-                                <div className="bg-amber-50 p-4 rounded-2xl border border-amber-100">
-                                    <p className="text-[10px] font-bold text-amber-600 uppercase">Late</p>
-                                    <p className="text-2xl font-black text-amber-900 mt-1">3</p>
+                                <div className="bg-indigo-50 p-4 rounded-2xl border border-indigo-100">
+                                    <p className="text-[10px] font-bold text-indigo-600 uppercase">Checked Out</p>
+                                    <p className="text-2xl font-black text-indigo-900 mt-1">{empAttendance?.summary?.checkedOutDays ?? 0}</p>
                                 </div>
                                 <div className="bg-rose-50 p-4 rounded-2xl border border-rose-100">
-                                    <p className="text-[10px] font-bold text-rose-600 uppercase">Absent</p>
-                                    <p className="text-2xl font-black text-rose-900 mt-1">1</p>
+                                    <p className="text-[10px] font-bold text-rose-600 uppercase">Absent (Elapsed)</p>
+                                    <p className="text-2xl font-black text-rose-900 mt-1">{empAttendance?.summary?.absentDays ?? 0}</p>
                                 </div>
                                 <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100">
-                                    <p className="text-[10px] font-bold text-slate-500 uppercase">Avg. Hrs</p>
-                                    <p className="text-2xl font-black text-slate-800 mt-1">9.2</p>
+                                    <p className="text-[10px] font-bold text-slate-500 uppercase">Avg. Hrs / Mode</p>
+                                    <p className="text-2xl font-black text-slate-800 mt-1">{empAttendance?.summary?.avgHours ?? '0.0'}</p>
                                 </div>
                             </div>
 
                             {/* Detailed Log Table */}
                             <div className="bg-white rounded-[2rem] border border-slate-200/60 shadow-sm overflow-hidden">
                                 <div className="p-5 border-b border-slate-100 flex justify-between items-center">
-                                    <h3 className="text-sm font-bold text-slate-900">January 2026</h3>
+                                    <h3 className="text-sm font-bold text-slate-900">{formatMonthLabel(attMonth)}</h3>
                                     <div className="flex gap-2">
-                                        <button className="p-1.5 hover:bg-slate-50 rounded-lg text-slate-400"><ChevronLeft size={16}/></button>
-                                        <button className="p-1.5 hover:bg-slate-50 rounded-lg text-slate-400"><ChevronRight size={16}/></button>
+                                        <button
+                                            onClick={() => setAttMonth((m) => shiftMonthStr(m, -1))}
+                                            className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-500"
+                                        >
+                                            <ChevronLeft size={16}/>
+                                        </button>
+                                        <button
+                                            onClick={() => setAttMonth((m) => shiftMonthStr(m, 1))}
+                                            className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-500"
+                                        >
+                                            <ChevronRight size={16}/>
+                                        </button>
                                     </div>
                                 </div>
                                 <table className="w-full text-left">
                                     <thead className="bg-slate-50/50">
                                         <tr>
                                             <th className="py-3 px-5 text-[9px] font-bold text-slate-400 uppercase">Date</th>
+                                            <th className="py-3 px-5 text-[9px] font-bold text-slate-400 uppercase">Hub / Zone</th>
                                             <th className="py-3 px-5 text-[9px] font-bold text-slate-400 uppercase text-center">Status</th>
                                             <th className="py-3 px-5 text-[9px] font-bold text-slate-400 uppercase">Check In</th>
                                             <th className="py-3 px-5 text-[9px] font-bold text-slate-400 uppercase">Check Out</th>
@@ -963,28 +1481,39 @@ const Employee = ({ theme: t }) => {
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-50">
-                                        {attendanceHistory.map((day, idx) => (
-                                            <tr key={idx} className="hover:bg-slate-50/30 transition-colors">
-                                                <td className="py-3 px-5 text-xs font-bold text-slate-700">{day.date}</td>
-                                                <td className="py-3 px-5 text-center">
-                                                    <span className={`inline-block px-2 py-0.5 rounded text-[9px] font-bold uppercase ${
-                                                        day.status === 'Present' ? 'bg-emerald-50 text-emerald-600' :
-                                                        day.status === 'Late' ? 'bg-amber-50 text-amber-600' : 'bg-rose-50 text-rose-600'
-                                                    }`}>
-                                                        {day.status}
-                                                    </span>
-                                                </td>
-                                                <td className="py-3 px-5 text-xs font-medium text-slate-600 flex items-center gap-2">
-                                                    <LogIn size={12} className="text-slate-400"/> {day.checkIn}
-                                                </td>
-                                                <td className="py-3 px-5 text-xs font-medium text-slate-600">
-                                                    <span className="flex items-center gap-2"><LogOut size={12} className="text-slate-400"/> {day.checkOut}</span>
-                                                </td>
-                                                <td className="py-3 px-5 text-xs font-bold text-slate-800 text-right font-mono">
-                                                    {day.hours}
+                                        {!empAttendance?.records?.length ? (
+                                            <tr>
+                                                <td colSpan="6" className="py-14 text-center text-xs font-bold text-slate-400 uppercase tracking-wider">
+                                                    No ShivanshApp attendance check-ins found for {formatMonthLabel(attMonth)}
                                                 </td>
                                             </tr>
-                                        ))}
+                                        ) : (
+                                            empAttendance.records.map((day, idx) => (
+                                                <tr key={day.id || idx} className="hover:bg-slate-50/30 transition-colors">
+                                                    <td className="py-3 px-5 text-xs font-bold text-slate-700 font-mono">{day.attendanceDate}</td>
+                                                    <td className="py-3 px-5 text-xs font-medium text-slate-600">
+                                                        {day.hubName}
+                                                        {day.distanceMeters !== null && <span className="text-[10px] text-slate-400 ml-1">({day.distanceMeters}m)</span>}
+                                                    </td>
+                                                    <td className="py-3 px-5 text-center">
+                                                        <span className={`inline-block px-2 py-0.5 rounded text-[9px] font-bold uppercase ${
+                                                            day.status === 'Checked Out' ? 'bg-indigo-50 text-indigo-600' : 'bg-emerald-50 text-emerald-600'
+                                                        }`}>
+                                                            {day.status}
+                                                        </span>
+                                                    </td>
+                                                    <td className="py-3 px-5 text-xs font-medium text-slate-600">
+                                                        <span className="flex items-center gap-1.5"><LogIn size={12} className="text-slate-400"/> {day.checkInTime}</span>
+                                                    </td>
+                                                    <td className="py-3 px-5 text-xs font-medium text-slate-600">
+                                                        <span className="flex items-center gap-1.5"><LogOut size={12} className="text-slate-400"/> {day.checkOutTime}</span>
+                                                    </td>
+                                                    <td className="py-3 px-5 text-xs font-bold text-slate-800 text-right font-mono">
+                                                        {day.hours}
+                                                    </td>
+                                                </tr>
+                                            ))
+                                        )}
                                     </tbody>
                                 </table>
                             </div>
@@ -1015,7 +1544,13 @@ const Employee = ({ theme: t }) => {
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-50">
-                                        {staffSales.length === 0 ? (
+                                        {isLoadingSales ? (
+                                            <tr>
+                                                <td colSpan="5" className="py-16 text-center text-xs font-bold text-slate-400 uppercase tracking-wider">
+                                                    Loading Sales History...
+                                                </td>
+                                            </tr>
+                                        ) : staffSales.length === 0 ? (
                                             <tr>
                                                 <td colSpan="5" className="py-20 text-center opacity-30">
                                                     <div className="flex flex-col items-center gap-2">
@@ -1070,7 +1605,15 @@ const Employee = ({ theme: t }) => {
                                         <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Select month to process</p>
                                     </div>
                                 </div>
-                                <div className="flex items-center gap-3 w-full sm:w-auto">
+                                <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+                                    <button
+                                        onClick={handleSyncPayrollDaysFromApp}
+                                        disabled={syncingPayrollDays}
+                                        className="px-3.5 py-2.5 bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5"
+                                    >
+                                        <Smartphone size={14} className={syncingPayrollDays ? 'animate-spin' : ''} />
+                                        {syncingPayrollDays ? 'Syncing...' : 'Sync App Present Days'}
+                                    </button>
                                     <select 
                                         value={selectedMonth} 
                                         onChange={(e) => { setSelectedMonth(e.target.value); setSelectedDates([]); }}
@@ -1085,7 +1628,7 @@ const Employee = ({ theme: t }) => {
                                         onChange={(e) => { setSelectedYear(Number(e.target.value)); setSelectedDates([]); }}
                                         className="flex-1 sm:flex-none px-4 py-2.5 bg-slate-50 border border-slate-100 rounded-xl text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-slate-100"
                                     >
-                                        {[2024, 2025, 2026].map(y => (
+                                        {[selectedYear - 1, selectedYear, selectedYear + 1].filter((v, i, a) => a.indexOf(v) === i).map(y => (
                                             <option key={y} value={y}>{y}</option>
                                         ))}
                                     </select>
@@ -1238,7 +1781,7 @@ const Employee = ({ theme: t }) => {
                                                 </td>
                                             </tr>
                                         ) : (
-                                            salaryHistory.map((rec, idx) => (
+                                            salaryHistory.map((rec) => (
                                                 <tr key={rec._id} className="hover:bg-slate-50/50 transition-colors">
                                                     <td className="py-4 px-6">
                                                         <p className="text-xs font-bold text-slate-700 font-mono">#{rec._id.substring(rec._id.length-6).toUpperCase()}</p>
@@ -1494,6 +2037,9 @@ const AddEmployeeScreen = ({ theme: t, newEmp, setNewEmp, onSave, onClose, isEdi
                                         <option value="Probation">Probation</option>
                                         <option value="Active">Active</option>
                                         <option value="On Leave">On Leave</option>
+                                        <option value="Suspended">Suspended (Past/Inactive)</option>
+                                        <option value="Terminated">Terminated (Past/Inactive)</option>
+                                        <option value="Left">Left (Past/Inactive)</option>
                                     </select>
                                 </div>
                             </div>
@@ -1529,7 +2075,7 @@ const AddEmployeeScreen = ({ theme: t, newEmp, setNewEmp, onSave, onClose, isEdi
 };
 
 // --- Helper Component for Circular Progress ---
-const CircularProgress = ({ percentage, color, size, stroke }) => {
+const CircularProgress = ({ percentage, size, stroke }) => {
     const radius = (size - stroke) / 2;
     const circumference = radius * 2 * Math.PI;
     const offset = circumference - (percentage / 100) * circumference;

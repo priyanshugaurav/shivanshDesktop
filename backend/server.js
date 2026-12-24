@@ -144,7 +144,7 @@ const ChallanSchema = new mongoose.Schema({
     aadhar: String,
     pan: String,
   },
-  checklist: [String], 
+  checklist: [String],
   createdAt: { type: Date, default: Date.now }
 });
 const Challan = mongoose.models.Challan || mongoose.model('Challan', ChallanSchema);
@@ -189,7 +189,7 @@ const AgreementSchema = new mongoose.Schema({
     downPayment: String,
     discount: String,
     paidAmount: String,
-    type: { type: String }, 
+    type: { type: String },
     date: Date,
     dues: String,
     netDues: String
@@ -239,7 +239,16 @@ const EmployeeSchema = new mongoose.Schema({
   professional: {
     employeeId: { type: String, unique: true },
     role: { type: String, default: 'DSE' },
-    status: { type: String, enum: ['Active', 'On Leave', 'Probation', 'Left'], default: 'Probation' },
+    status: {
+      type: String,
+      enum: ['Active', 'On Leave', 'Probation', 'Suspended', 'Terminated', 'Left'],
+      default: 'Probation'
+    },
+    statusReason: { type: String, default: '' },
+    statusChangedAt: { type: Date },
+    suspendedAt: { type: Date },
+    terminatedAt: { type: Date },
+    appUserId: { type: Number, default: null },
     location: { type: String, default: 'Showroom' },
     joinDate: { type: Date, default: Date.now },
   },
@@ -252,7 +261,7 @@ const EmployeeSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 const Employee = mongoose.models.Employee || mongoose.model('Employee', EmployeeSchema);
- 
+
 // 6.5 SALARY RECORD SCHEMA (Monthly Payments)
 const SalaryRecordSchema = new mongoose.Schema({
   employeeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee', required: true },
@@ -273,7 +282,7 @@ const SalaryRecordSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 const SalaryRecord = mongoose.models.SalaryRecord || mongoose.model('SalaryRecord', SalaryRecordSchema);
- 
+
 // 6.7 EXPENSE SCHEMA
 const ExpenseSchema = new mongoose.Schema({
   id: String, // Auto-generated ID (e.g., EXP-001)
@@ -330,7 +339,7 @@ const VehicleModel = mongoose.models.VehicleModel || mongoose.model('VehicleMode
 // Tier 2: Vehicle Stock (Individual Physical Units)
 const VehicleStockSchema = new mongoose.Schema({
   modelId: { type: mongoose.Schema.Types.ObjectId, ref: 'VehicleModel', required: true },
-  
+
   // Configuration
   variant: { type: String, enum: ['Lead Acid', 'Lithium Ion'], required: true },
   voltage: { type: String, trim: true, default: '' },
@@ -349,7 +358,7 @@ const VehicleStockSchema = new mongoose.Schema({
   freight: { type: Number, default: 0 },
   purchaseRate: { type: Number, default: 0 },
   hsn: { type: String, default: '' },
-  
+
   // Status
   status: { type: String, enum: ['Available', 'Sold', 'Booked'], default: 'Available' },
   createdAt: { type: Date, default: Date.now }
@@ -484,7 +493,7 @@ app.get('/api/dashboard/stats', verifyToken, async (req, res) => {
     });
     const currentMonthCustomerIds = currentMonthChallans.map(c => c.customer);
     const agreements = await Agreement.find({ customerId: { $in: currentMonthCustomerIds } });
-    
+
     const currentMonthProfit = agreements.reduce((acc, curr) => acc + (Number(curr.dse?.finalNetProfit) || 0), 0);
     const currentMonthRevenue = agreements.reduce((acc, curr) => acc + (Number(curr.payment?.paidAmount) || 0), 0);
 
@@ -508,7 +517,7 @@ app.get('/api/dashboard/stats', verifyToken, async (req, res) => {
     // 3. Inventory
     const totalInventory = await VehicleStock.countDocuments({ status: 'Available' });
     const lowStockAlert = await VehicleStock.findOne({ status: 'Available' }).populate('modelId');
-    
+
     // 4. Pending Dues
     const allAgreements = await Agreement.find();
     const totalDues = allAgreements.reduce((acc, curr) => acc + (Number(curr.payment?.netDues) || 0), 0);
@@ -530,7 +539,7 @@ app.get('/api/dashboard/stats', verifyToken, async (req, res) => {
         growth: profitGrowth.toFixed(1)
       },
       collections: { // Kept separate just in case
-        amount: currentMonthRevenue 
+        amount: currentMonthRevenue
       },
       enquiries: {
         total: totalEnquiries,
@@ -576,7 +585,7 @@ app.get('/api/dashboard/non-monetary-analytics', verifyToken, async (req, res) =
     // 1. Vehicles Sold (from Challan)
     const challanQuery = dateFilter.$gte ? { 'details.challanDate': dateFilter } : {};
     const challans = await Challan.find(challanQuery).populate('customer').lean();
-    
+
     const salesTrend = challans.map(c => ({
       date: c.details?.challanDate,
       model: c.details?.model,
@@ -594,12 +603,12 @@ app.get('/api/dashboard/non-monetary-analytics', verifyToken, async (req, res) =
     const spareBills = await SpareBill.find(spareQuery).lean();
     let totalSparesSold = 0;
     const sparesItemCount = {};
-    
+
     spareBills.forEach(bill => {
       bill.items?.forEach(item => {
         totalSparesSold += (item.qty || 0);
         if (item.name) {
-           sparesItemCount[item.name] = (sparesItemCount[item.name] || 0) + (item.qty || 0);
+          sparesItemCount[item.name] = (sparesItemCount[item.name] || 0) + (item.qty || 0);
         }
       });
     });
@@ -700,6 +709,12 @@ const normalizeVariantLabel = (raw) => {
   if (s.includes('lead')) return 'Lead Acid';
   return 'CNG / Other';
 };
+const normalizeMakeLabel = (raw) => {
+  const s = String(raw || '').trim().toUpperCase();
+  if (s.includes('BAJAJ')) return 'Bajaj';
+  if (s.includes('RAJHANS')) return 'Rajhans';
+  return 'Other';
+};
 
 // --- Unified Non-Monetary Home Overview (Accessible to all roles: user & admin) ---
 app.get('/api/dashboard/home-overview', verifyToken, async (req, res) => {
@@ -735,8 +750,8 @@ app.get('/api/dashboard/home-overview', verifyToken, async (req, res) => {
       Customer.find({}, 'generatedId personal.firstName personal.lastName address.village address.district pipeline createdAt').lean(),
       Challan.find({}, 'customer details.challanNo details.challanDate details.model details.dto details.make details.color details.variant createdAt').populate('customer', 'personal address generatedId').lean(),
       Agreement.find({}, 'customerId agreementId agreementType model.name loan.bankName dto.place dse.name createdAt').lean(),
-      VehicleStock.find({}, 'modelId variant voltage color status createdAt').populate('modelId', 'name').lean(),
-      VehicleModel.find({}, 'name type').lean(),
+      VehicleStock.find({}, 'modelId variant voltage color status createdAt').populate('modelId', 'name type brand').lean(),
+      VehicleModel.find({}, 'name type brand').lean(),
       Employee.find({}, 'personal.firstName personal.lastName professional.role professional.status').lean(),
       SpareCategory.find({}, 'name').lean(),
       SpareStock.find({}, 'categoryId name qty status manualStockOut').lean(),
@@ -1187,10 +1202,15 @@ app.get('/api/dashboard/home-overview', verifyToken, async (req, res) => {
     const pendingAgreement = allCustomers.filter((c) => c.pipeline?.challan && !c.pipeline?.agreement).length;
     const pipelineCompleted = allCustomers.filter((c) => c.pipeline?.agreement).length;
 
-    // Live Vehicle Stock breakdown
+    // Live Vehicle Stock breakdown — Strictly Rajhans (EV) Physical Stock vs Bajaj Catalog Deliveries
     const stockModelMap = {};
+    const bajajCatalogMap = {};
     allVehicleModels.forEach((m) => {
-      if (m.name && m.name.toUpperCase() !== 'BAJAJ') {
+      if (!m.name) return;
+      if (resolveModelBrand(m) === 'BAJAJ') {
+        const cleanName = m.name.trim().toUpperCase();
+        bajajCatalogMap[cleanName] = { name: cleanName, delivered: 0, periodDelivered: 0 };
+      } else {
         stockModelMap[m.name] = { name: m.name, available: 0, sold: 0 };
       }
     });
@@ -1199,6 +1219,7 @@ app.get('/api/dashboard/home-overview', verifyToken, async (req, res) => {
     const stockVariantMap = {};
 
     allVehicleStocks.forEach((s) => {
+      if (s.modelId && resolveModelBrand(s.modelId) === 'BAJAJ') return;
       const mName = s.modelId?.name || 'Other';
       if (!stockModelMap[mName]) stockModelMap[mName] = { name: mName, available: 0, sold: 0 };
       if (s.status === 'Available') {
@@ -1212,7 +1233,22 @@ app.get('/api/dashboard/home-overview', verifyToken, async (req, res) => {
       }
     });
 
-    const stockByModel = Object.values(stockModelMap).sort((a, b) => b.available - a.available);
+    // Populate Bajaj deliveries per model (All-time + Period) separately from Rajhans Stock
+    allChallans.forEach((c) => {
+      if (normalizeMakeLabel(c.details?.make) !== 'Bajaj') return;
+      const mName = String(c.details?.model || 'BAJAJ').trim().toUpperCase();
+      if (!bajajCatalogMap[mName]) bajajCatalogMap[mName] = { name: mName, delivered: 0, periodDelivered: 0 };
+      bajajCatalogMap[mName].delivered += 1;
+    });
+    filteredChallans.forEach((c) => {
+      if (normalizeMakeLabel(c.details?.make) !== 'Bajaj') return;
+      const mName = String(c.details?.model || 'BAJAJ').trim().toUpperCase();
+      if (!bajajCatalogMap[mName]) bajajCatalogMap[mName] = { name: mName, delivered: 0, periodDelivered: 0 };
+      bajajCatalogMap[mName].periodDelivered += 1;
+    });
+
+    const stockByModel = Object.values(stockModelMap).sort((a, b) => b.available - a.available || b.sold - a.sold);
+    const bajajModelsSummary = Object.values(bajajCatalogMap).sort((a, b) => b.delivered - a.delivered);
     const lowStockModels = stockByModel.filter((m) => m.available <= 1);
 
     const recentDeliveries = [...sortedChallans]
@@ -1258,7 +1294,9 @@ app.get('/api/dashboard/home-overview', verifyToken, async (req, res) => {
       charts: {
         monthlyTrend: Object.values(monthlyTrendMap).sort((a, b) => a.monthKey.localeCompare(b.monthKey)),
         dailyTrend: Object.values(dailySalesMap).sort((a, b) => a.dateKey.localeCompare(b.dateKey)),
-        byModel: Object.values(salesByModelMap).sort((a, b) => b.count - a.count).slice(0, 8),
+        byModel: Object.values(salesByModelMap).sort((a, b) => b.count - a.count).slice(0, 14),
+        byModelRajhans: Object.values(salesByModelMap).filter((m) => m.make === 'Rajhans').sort((a, b) => b.count - a.count),
+        byModelBajaj: Object.values(salesByModelMap).filter((m) => m.make === 'Bajaj').sort((a, b) => b.count - a.count),
         byDto: Object.entries(salesByDtoMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
         byFinancier: Object.entries(financierMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
         dseLeaderboard: Object.entries(dseUnitMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, 6),
@@ -1272,6 +1310,7 @@ app.get('/api/dashboard/home-overview', verifyToken, async (req, res) => {
         totalAvailable: totalAvailableVehicles,
         totalSold: totalSoldVehicles,
         byModel: stockByModel,
+        bajajByModel: bajajModelsSummary,
         byVariant: Object.entries(stockVariantMap).map(([name, count]) => ({ name, count })),
         lowStockModels,
       },
@@ -1422,7 +1461,7 @@ app.get('/api/customers', verifyToken, async (req, res) => {
     agreements.forEach(ag => {
       if (ag.customerId) agreementByCust[ag.customerId.toString()] = ag;
     });
-    
+
     const enrichedCustomers = customers.map(c => {
       const cid = c._id.toString();
       const challan = challanByCust[cid];
@@ -1467,7 +1506,7 @@ app.get('/api/customers', verifyToken, async (req, res) => {
       const createB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
       return createB - createA;
     });
-    
+
     res.json(enrichedCustomers);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -1542,8 +1581,8 @@ app.post('/api/challan', verifyToken, async (req, res) => {
     }
 
     const finalDetails = {
-        ...details,
-        challanNo: nextChallanNo.toString()
+      ...details,
+      challanNo: nextChallanNo.toString()
     };
 
     const newChallan = await Challan.create({
@@ -1554,17 +1593,17 @@ app.post('/api/challan', verifyToken, async (req, res) => {
       ids,
       checklist
     });
-    
+
     // Deduct stock - aggressively clean chassis number
     if (engine && engine.frameNo) {
-        const normalizedFrameNo = engine.frameNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-        console.log(`[CHALLAN CREATE] Looking for chassis: "${normalizedFrameNo}"`);
-        const stockResult = await VehicleStock.findOneAndUpdate(
-            { chassisNo: normalizedFrameNo }, 
-            { status: 'Sold' },
-            { new: true }
-        );
-        console.log(`[CHALLAN CREATE] Stock update result:`, stockResult ? `Found & marked Sold (${stockResult._id})` : 'NOT FOUND in stock');
+      const normalizedFrameNo = engine.frameNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      console.log(`[CHALLAN CREATE] Looking for chassis: "${normalizedFrameNo}"`);
+      const stockResult = await VehicleStock.findOneAndUpdate(
+        { chassisNo: normalizedFrameNo },
+        { status: 'Sold' },
+        { new: true }
+      );
+      console.log(`[CHALLAN CREATE] Stock update result:`, stockResult ? `Found & marked Sold (${stockResult._id})` : 'NOT FOUND in stock');
     }
 
     await Customer.findByIdAndUpdate(customerId, { $set: { 'pipeline.challan': true } });
@@ -1588,33 +1627,33 @@ app.put('/api/challan/:id', verifyToken, async (req, res) => {
   try {
     const oldChallan = await Challan.findById(req.params.id);
     const updatedChallan = await Challan.findByIdAndUpdate(
-      req.params.id, 
-      { $set: req.body }, 
+      req.params.id,
+      { $set: req.body },
       { new: true }
     );
 
     // Stock Sync Logic - ALWAYS run to ensure chassis is marked Sold
     if (req.body.engine && req.body.engine.frameNo) {
-        const newFrame = req.body.engine.frameNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-        const oldFrame = (oldChallan?.engine?.frameNo || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      const newFrame = req.body.engine.frameNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      const oldFrame = (oldChallan?.engine?.frameNo || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
 
-        console.log(`[CHALLAN UPDATE] Old frame: "${oldFrame}", New frame: "${newFrame}"`);
+      console.log(`[CHALLAN UPDATE] Old frame: "${oldFrame}", New frame: "${newFrame}"`);
 
-        // If chassis changed, release old one
-        if (oldFrame && oldFrame !== newFrame) {
-            await VehicleStock.findOneAndUpdate({ chassisNo: oldFrame }, { status: 'Available' });
-            console.log(`[CHALLAN UPDATE] Released old chassis: ${oldFrame}`);
-        }
+      // If chassis changed, release old one
+      if (oldFrame && oldFrame !== newFrame) {
+        await VehicleStock.findOneAndUpdate({ chassisNo: oldFrame }, { status: 'Available' });
+        console.log(`[CHALLAN UPDATE] Released old chassis: ${oldFrame}`);
+      }
 
-        // ALWAYS mark current chassis as Sold
-        if (newFrame) {
-            const stockResult = await VehicleStock.findOneAndUpdate(
-                { chassisNo: newFrame }, 
-                { status: 'Sold' },
-                { new: true }
-            );
-            console.log(`[CHALLAN UPDATE] Mark Sold result:`, stockResult ? `Done (${stockResult._id})` : 'NOT FOUND in stock');
-        }
+      // ALWAYS mark current chassis as Sold
+      if (newFrame) {
+        const stockResult = await VehicleStock.findOneAndUpdate(
+          { chassisNo: newFrame },
+          { status: 'Sold' },
+          { new: true }
+        );
+        console.log(`[CHALLAN UPDATE] Mark Sold result:`, stockResult ? `Done (${stockResult._id})` : 'NOT FOUND in stock');
+      }
     }
 
     res.json(updatedChallan);
@@ -1640,7 +1679,7 @@ app.post('/api/challan/sync-stock', verifyToken, async (req, res) => {
       );
       if (result) { matched++; } else { notFound++; }
     }
-    
+
     console.log(`[SYNC] Processed ${allChallans.length} challans. Matched: ${matched}, Not in stock: ${notFound}`);
     res.json({ message: `Sync complete. ${matched} units marked Sold. ${notFound} chassis not found in stock.`, matched, notFound });
   } catch (error) {
@@ -1757,7 +1796,7 @@ app.post('/api/agreement', verifyToken, async (req, res) => {
 
     const payload = { ...req.body };
     if (!payload.agreementId) {
-        payload.agreementId = nextNo.toString();
+      payload.agreementId = nextNo.toString();
     }
 
     const newAgreement = await Agreement.create(payload);
@@ -1779,12 +1818,16 @@ app.get('/api/agreement/:customerId', verifyToken, async (req, res) => {
   }
 });
 
-// Get all agreements for a specific staff (DSE) by name
+// Get all agreements for a specific staff (DSE) by name (case & whitespace tolerant)
 app.get('/api/agreements/staff/:name', verifyToken, async (req, res) => {
   try {
-    const agreements = await Agreement.find({ 'dse.name': req.params.name })
-                                     .populate('customerId')
-                                     .sort({ createdAt: -1 });
+    const rawName = decodeURIComponent(req.params.name || '').trim();
+    if (!rawName) return res.json([]);
+    const escaped = rawName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    const nameRegex = new RegExp(`^\\s*${escaped}\\s*$`, 'i');
+    const agreements = await Agreement.find({ 'dse.name': { $regex: nameRegex } })
+      .populate('customerId')
+      .sort({ createdAt: -1 });
     res.json(agreements);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -1795,18 +1838,49 @@ app.get('/api/agreements/staff/:name', verifyToken, async (req, res) => {
 app.get('/api/agreements/registration-queue', verifyToken, async (req, res) => {
   try {
     const agreements = await Agreement.find()
-                                     .populate('customerId')
-                                     .sort({ createdAt: -1 });
-    
-    const enriched = await Promise.all(agreements.map(async (agg) => {
-      // Try to find matching chassis no from Challan
-      const challan = await Challan.findOne({ customer: agg.customerId?._id });
+      .populate('customerId')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const customerIds = agreements
+      .map((agg) => agg.customerId?._id)
+      .filter(Boolean);
+
+    const challans = customerIds.length
+      ? await Challan.find(
+          { customer: { $in: customerIds } },
+          'customer challanId modelName engine.frameNo chassis'
+        )
+          .sort({ createdAt: -1 })
+          .lean()
+      : [];
+
+    const challanByCustId = new Map();
+    for (const ch of challans) {
+      const key = String(ch.customer);
+      if (!challanByCustId.has(key)) challanByCustId.set(key, ch);
+    }
+
+    const enriched = agreements.map((agg) => {
+      const cust = agg.customerId || {};
+      const personal = cust.personal || {};
+      const fullName =
+        [personal.firstName, personal.lastName].filter(Boolean).join(' ').trim() ||
+        personal.name ||
+        cust.generatedId ||
+        'Unknown';
+      const challan = challanByCustId.get(String(cust._id));
       return {
-        ...agg.toObject(),
-        chassis: challan?.engine?.frameNo || 'N/A'
+        ...agg,
+        customerName: fullName,
+        customerPhone: personal.phone || '',
+        customerGeneratedId: cust.generatedId || '',
+        challanId: challan?.challanId || null,
+        challanModel: challan?.modelName || null,
+        chassis: challan?.engine?.frameNo || challan?.chassis || 'N/A',
       };
-    }));
-    
+    });
+
     res.json(enriched);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -1816,8 +1890,8 @@ app.get('/api/agreements/registration-queue', verifyToken, async (req, res) => {
 app.put('/api/agreement/:id', verifyToken, async (req, res) => {
   try {
     const updatedAgreement = await Agreement.findByIdAndUpdate(
-      req.params.id, 
-      { $set: req.body }, 
+      req.params.id,
+      { $set: req.body },
       { new: true }
     );
     res.json(updatedAgreement);
@@ -1840,15 +1914,15 @@ const resolveModelBrand = (model) => {
 app.get('/api/models', verifyToken, async (req, res) => {
   try {
     const models = await VehicleModel.find().sort({ name: 1 });
-    
+
     // Add "stockCount" and resolved "brand" ('EV' | 'BAJAJ') to each model
     const modelsWithCount = await Promise.all(models.map(async (model) => {
       const brand = resolveModelBrand(model);
       let count = 0;
       if (brand !== 'BAJAJ') {
-        count = await VehicleStock.countDocuments({ 
-          modelId: model._id, 
-          status: 'Available' 
+        count = await VehicleStock.countDocuments({
+          modelId: model._id,
+          status: 'Available'
         });
       }
       return { ...model.toObject(), brand, stockCount: count };
@@ -1870,10 +1944,10 @@ app.post('/api/models', verifyToken, async (req, res) => {
     if (existing) return res.status(400).json({ message: 'Model already exists' });
 
     const resolvedBrand = brand === 'BAJAJ' ? 'BAJAJ' : 'EV';
-    const newModel = await VehicleModel.create({ 
-        name: cleanName.toUpperCase(), 
-        type: type || (resolvedBrand === 'BAJAJ' ? 'Bajaj' : 'E-Rickshaw'),
-        brand: resolvedBrand
+    const newModel = await VehicleModel.create({
+      name: cleanName.toUpperCase(),
+      type: type || (resolvedBrand === 'BAJAJ' ? 'Bajaj' : 'E-Rickshaw'),
+      brand: resolvedBrand
     });
     res.status(201).json(newModel);
   } catch (error) {
@@ -1883,36 +1957,36 @@ app.post('/api/models', verifyToken, async (req, res) => {
 
 // 2.1 Update Model
 app.put('/api/models/:id', verifyToken, async (req, res) => {
-    try {
-        const { name, type, brand } = req.body;
-        const updatePayload = {};
-        if (name !== undefined) updatePayload.name = String(name).trim().toUpperCase();
-        if (type !== undefined) updatePayload.type = type;
-        if (brand === 'BAJAJ' || brand === 'EV') updatePayload.brand = brand;
-        const updated = await VehicleModel.findByIdAndUpdate(
-            req.params.id,
-            { $set: updatePayload },
-            { new: true }
-        );
-        res.json(updated);
-    } catch (error) {
-        res.status(500).json({ error: error.message });
-    }
+  try {
+    const { name, type, brand } = req.body;
+    const updatePayload = {};
+    if (name !== undefined) updatePayload.name = String(name).trim().toUpperCase();
+    if (type !== undefined) updatePayload.type = type;
+    if (brand === 'BAJAJ' || brand === 'EV') updatePayload.brand = brand;
+    const updated = await VehicleModel.findByIdAndUpdate(
+      req.params.id,
+      { $set: updatePayload },
+      { new: true }
+    );
+    res.json(updated);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
 });
 
 // 2.2 Delete Model (Only if no stock units exist)
 app.delete('/api/models/:id', verifyToken, async (req, res) => {
-    try {
-        // Security: Deleting a model requires checking if stock exists
-        const stockCount = await VehicleStock.countDocuments({ modelId: req.params.id });
-        if (stockCount > 0) {
-            return res.status(400).json({ message: `Cannot delete model. ${stockCount} units are still in stock.` });
-        }
-        await VehicleModel.findByIdAndDelete(req.params.id);
-        res.json({ message: 'Model deleted successfully' });
-    } catch (error) {
-        res.status(500).json({ error: error.message });
+  try {
+    // Security: Deleting a model requires checking if stock exists
+    const stockCount = await VehicleStock.countDocuments({ modelId: req.params.id });
+    if (stockCount > 0) {
+      return res.status(400).json({ message: `Cannot delete model. ${stockCount} units are still in stock.` });
     }
+    await VehicleModel.findByIdAndDelete(req.params.id);
+    res.json({ message: 'Model deleted successfully' });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
 });
 
 // 3.01 Get ALL Stocks for Export
@@ -1937,45 +2011,45 @@ app.get('/api/stocks/:modelId', verifyToken, async (req, res) => {
 
 // 3.1 Get Stock by Chassis Number (For Agreement Auto-fill)
 app.get('/api/stocks/chassis/:chassisNo', verifyToken, async (req, res) => {
-    try {
-        const cleanChassis = (req.params.chassisNo || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-        const stock = await VehicleStock.findOne({ chassisNo: cleanChassis }).populate('modelId');
-        if (!stock) return res.status(404).json({ message: 'Stock not found' });
-        res.json(stock);
-    } catch (error) {
-        res.status(500).json({ error: error.message });
-    }
+  try {
+    const cleanChassis = (req.params.chassisNo || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    const stock = await VehicleStock.findOne({ chassisNo: cleanChassis }).populate('modelId');
+    if (!stock) return res.status(404).json({ message: 'Stock not found' });
+    res.json(stock);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
 });
 
 // 3.1.5 Get ALL stocks (Used for Invoice where stock might be 'Sold')
 app.get('/api/all-stocks', verifyToken, async (req, res) => {
-    try {
-        const stocks = await VehicleStock.find().populate('modelId').sort({ createdAt: -1 });
-        res.json(stocks);
-    } catch (error) {
-        res.status(500).json({ error: error.message });
-    }
+  try {
+    const stocks = await VehicleStock.find().populate('modelId').sort({ createdAt: -1 });
+    res.json(stocks);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
 });
 
 // 3.2 Get ALL available stocks (For Challan Auto-fill)
 app.get('/api/available-stocks', verifyToken, async (req, res) => {
-    try {
-        const stocks = await VehicleStock.find({ status: 'Available' }).populate('modelId');
-        res.json(stocks);
-    } catch (error) {
-        res.status(500).json({ error: error.message });
-    }
+  try {
+    const stocks = await VehicleStock.find({ status: 'Available' }).populate('modelId');
+    res.json(stocks);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
 });
 
 // 4. Add Specific Stock Unit
 app.post('/api/stocks', verifyToken, async (req, res) => {
   try {
-    const { 
-      modelId, variant, voltage, 
+    const {
+      modelId, variant, voltage,
       chassisNo, motorNo, batteryNo, batteryCompany,
       chargerNo, chargerCompany, color, status,
       rate, freight, purchaseRate, hsn,
-      exShowroom, insurance, rto, permit 
+      exShowroom, insurance, rto, permit
     } = req.body;
 
     const cleanChassisNo = chassisNo ? chassisNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() : '';
@@ -2028,31 +2102,31 @@ app.delete('/api/stocks/:id', verifyToken, async (req, res) => {
 
 // 6. Update Stock (e.g., mark as sold)
 app.put('/api/stocks/:id', verifyToken, async (req, res) => {
-    try {
-      const updateData = { ...req.body };
-      if (updateData.chassisNo) {
-        updateData.chassisNo = updateData.chassisNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-      }
-      if (updateData.voltage !== undefined) updateData.voltage = String(updateData.voltage).trim();
-      if (updateData.batteryNo !== undefined) updateData.batteryNo = String(updateData.batteryNo).trim();
-      if (updateData.batteryCompany !== undefined) updateData.batteryCompany = String(updateData.batteryCompany).trim();
-      if (updateData.motorNo !== undefined) updateData.motorNo = String(updateData.motorNo).trim();
-      if (updateData.chargerNo !== undefined) updateData.chargerNo = String(updateData.chargerNo).trim();
-      if (updateData.chargerCompany !== undefined) updateData.chargerCompany = String(updateData.chargerCompany).trim();
-      if (updateData.rate !== undefined) updateData.rate = Number(updateData.rate) || 0;
-      if (updateData.freight !== undefined) updateData.freight = Number(updateData.freight) || 0;
-      if (updateData.purchaseRate !== undefined) updateData.purchaseRate = Number(updateData.purchaseRate) || 0;
-
-      const updatedStock = await VehicleStock.findByIdAndUpdate(
-        req.params.id,
-        { $set: updateData },
-        { new: true }
-      );
-      res.json(updatedStock);
-    } catch (error) {
-      res.status(500).json({ error: error.message });
+  try {
+    const updateData = { ...req.body };
+    if (updateData.chassisNo) {
+      updateData.chassisNo = updateData.chassisNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
     }
-  });
+    if (updateData.voltage !== undefined) updateData.voltage = String(updateData.voltage).trim();
+    if (updateData.batteryNo !== undefined) updateData.batteryNo = String(updateData.batteryNo).trim();
+    if (updateData.batteryCompany !== undefined) updateData.batteryCompany = String(updateData.batteryCompany).trim();
+    if (updateData.motorNo !== undefined) updateData.motorNo = String(updateData.motorNo).trim();
+    if (updateData.chargerNo !== undefined) updateData.chargerNo = String(updateData.chargerNo).trim();
+    if (updateData.chargerCompany !== undefined) updateData.chargerCompany = String(updateData.chargerCompany).trim();
+    if (updateData.rate !== undefined) updateData.rate = Number(updateData.rate) || 0;
+    if (updateData.freight !== undefined) updateData.freight = Number(updateData.freight) || 0;
+    if (updateData.purchaseRate !== undefined) updateData.purchaseRate = Number(updateData.purchaseRate) || 0;
+
+    const updatedStock = await VehicleStock.findByIdAndUpdate(
+      req.params.id,
+      { $set: updateData },
+      { new: true }
+    );
+    res.json(updatedStock);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
 
 
 // 7. Aggregate Inventory (For Sales/Challan Dropdowns)
@@ -2061,15 +2135,15 @@ app.get('/api/inventory', verifyToken, async (req, res) => {
     const models = await VehicleModel.find().sort({ name: 1 });
     const inventory = await Promise.all(models.map(async (model) => {
       const brand = resolveModelBrand(model);
-      const stocks = await VehicleStock.find({ 
-        modelId: model._id, 
-        status: 'Available' 
+      const stocks = await VehicleStock.find({
+        modelId: model._id,
+        status: 'Available'
       });
       // Extract unique colors from stock units
       const uniqueColors = [...new Set(stocks.map(s => s.color).filter(c => c))];
-      
+
       const firstStock = stocks[0] || {};
-      
+
       return {
         _id: model._id,
         modelName: model.name, // Maps to 'modelName' context in Sales.jsx
@@ -2078,11 +2152,11 @@ app.get('/api/inventory', verifyToken, async (req, res) => {
         availableCount: brand === 'BAJAJ' ? 0 : stocks.length,
         colors: uniqueColors,
         pricing: {
-            exShowroom: firstStock.exShowroom || 0,
-            insurance: firstStock.insurance || 0,
-            rto: firstStock.rto || 0,
-            permit: firstStock.permit || 0,
-            purchaseRate: firstStock.purchaseRate || 0
+          exShowroom: firstStock.exShowroom || 0,
+          insurance: firstStock.insurance || 0,
+          rto: firstStock.rto || 0,
+          permit: firstStock.permit || 0,
+          purchaseRate: firstStock.purchaseRate || 0
         }
       };
     }));
@@ -2129,19 +2203,14 @@ app.get('/api/analytics/sales', verifyToken, async (req, res) => {
 
     const isAllTime = activeRange === 'All Time';
 
-    const [challans, expenses, allCustomers, allAgreementsCount, allChallansCount, availableStockResults, soldStockCount] = await Promise.all([
+    const [challans, expenses, allCustomers, allAgreementsCount, allChallansCount, allVehicleModelsList, allVehicleStocksList] = await Promise.all([
       Challan.find(challanQuery).populate('customer', 'personal address generatedId').lean(),
       Expense.find(expenseQuery).lean(),
       Customer.find({}, 'pipeline').lean(),
       Agreement.countDocuments(),
       Challan.countDocuments(),
-      VehicleStock.aggregate([
-        { $match: { status: 'Available' } },
-        { $lookup: { from: 'vehiclemodels', localField: 'modelId', foreignField: '_id', as: 'model' } },
-        { $unwind: '$model' },
-        { $group: { _id: '$model.name', count: { $sum: 1 } } }
-      ]),
-      VehicleStock.countDocuments({ status: 'Sold' }),
+      VehicleModel.find({}, 'name type brand').lean(),
+      VehicleStock.find({}, 'modelId status').populate('modelId', 'name type brand').lean(),
     ]);
 
     const customerIds = challans.map(c => c.customer?._id || c.customer).filter(Boolean);
@@ -2219,10 +2288,10 @@ app.get('/api/analytics/sales', verifyToken, async (req, res) => {
     const [allChallansForTrend, allAgreementsForTrend, allExpensesForTrend] = isAllTime
       ? [challans, agreements, expenses]
       : await Promise.all([
-          Challan.find({}, 'customer details.challanDate createdAt').lean(),
-          Agreement.find({}, 'customerId agreementType model.onRoadPrice dse.finalNetProfit createdAt').lean(),
-          Expense.find({}, 'month year amount').lean(),
-        ]);
+        Challan.find({}, 'customer details.challanDate createdAt').lean(),
+        Agreement.find({}, 'customerId agreementType model.onRoadPrice dse.finalNetProfit createdAt').lean(),
+        Expense.find({}, 'month year amount').lean(),
+      ]);
 
     const allChallanDateByCust = {};
     allChallansForTrend.forEach(c => {
@@ -2269,16 +2338,20 @@ app.get('/api/analytics/sales', verifyToken, async (req, res) => {
 
     const financialMixedData = Object.values(monthlyMap).sort((a, b) => a.monthKey.localeCompare(b.monthKey));
 
-    // Model Breakdown (Units, Revenue, Profit)
+    // Model Breakdown (Units, Revenue, Profit) with clean Brand tag ('EV' | 'BAJAJ')
     const modelMap = {};
     agreements.forEach(agg => {
       const name = String(agg.model?.name || 'Unknown').trim().toUpperCase();
-      if (!modelMap[name]) modelMap[name] = { name, value: 0, revenue: 0, profit: 0 };
-      modelMap[name].value += 1;
-      modelMap[name].revenue += parseFloat(agg.model?.onRoadPrice) || 0;
-      modelMap[name].profit += parseFloat(agg.dse?.finalNetProfit) || 0;
+      const brand = agg.agreementType === 'TYPE2' ? 'EV' : 'BAJAJ';
+      const key = `${brand}::${name}`;
+      if (!modelMap[key]) modelMap[key] = { name, brand, value: 0, revenue: 0, profit: 0 };
+      modelMap[key].value += 1;
+      modelMap[key].revenue += parseFloat(agg.model?.onRoadPrice) || 0;
+      modelMap[key].profit += parseFloat(agg.dse?.finalNetProfit) || 0;
     });
     const modelDistribution = Object.values(modelMap).sort((a, b) => b.value - a.value);
+    const evModelDistribution = modelDistribution.filter(m => m.brand === 'EV');
+    const bajajModelDistribution = modelDistribution.filter(m => m.brand === 'BAJAJ');
 
     // Financier Breakdown (Units, Loan, Profit)
     const financierMap = {};
@@ -2368,12 +2441,49 @@ app.get('/api/analytics/sales', verifyToken, async (req, res) => {
       { name: 'Agreements', value: allAgreementsCount },
     ];
 
-    // Live Available Stock
-    const availablePerModel = availableStockResults
-      .filter(r => r._id && r._id.toUpperCase() !== 'BAJAJ')
-      .map(r => ({ name: r._id, count: r.count }))
-      .sort((a, b) => b.count - a.count);
-    const totalAvailable = availablePerModel.reduce((acc, curr) => acc + curr.count, 0);
+    // Live Rajhans (EV) Physical Stock vs Bajaj Catalog Summary (Strictly Separated)
+    const evStockMap = {};
+    const bajajCatalogMap = {};
+    allVehicleModelsList.forEach(m => {
+      if (!m.name) return;
+      if (resolveModelBrand(m) === 'BAJAJ') {
+        const clean = m.name.trim().toUpperCase();
+        bajajCatalogMap[clean] = { name: clean, challanCount: 0, soldCount: 0, revenue: 0, profit: 0 };
+      } else {
+        evStockMap[m.name] = { name: m.name, count: 0, sold: 0 };
+      }
+    });
+
+    let totalAvailable = 0;
+    let soldStockCount = 0;
+    allVehicleStocksList.forEach(st => {
+      if (st.modelId && resolveModelBrand(st.modelId) === 'BAJAJ') return;
+      const mName = st.modelId?.name || 'Other';
+      if (!evStockMap[mName]) evStockMap[mName] = { name: mName, count: 0, sold: 0 };
+      if (st.status === 'Available') {
+        evStockMap[mName].count += 1;
+        totalAvailable += 1;
+      } else if (st.status === 'Sold') {
+        evStockMap[mName].sold += 1;
+        soldStockCount += 1;
+      }
+    });
+
+    challans.forEach(c => {
+      if (String(c.details?.make || '').toUpperCase() !== 'BAJAJ') return;
+      const mName = String(c.details?.model || 'BAJAJ').trim().toUpperCase();
+      if (!bajajCatalogMap[mName]) bajajCatalogMap[mName] = { name: mName, challanCount: 0, soldCount: 0, revenue: 0, profit: 0 };
+      bajajCatalogMap[mName].challanCount += 1;
+    });
+    bajajModelDistribution.forEach(bm => {
+      if (!bajajCatalogMap[bm.name]) bajajCatalogMap[bm.name] = { name: bm.name, challanCount: 0, soldCount: 0, revenue: 0, profit: 0 };
+      bajajCatalogMap[bm.name].soldCount = bm.value;
+      bajajCatalogMap[bm.name].revenue = bm.revenue;
+      bajajCatalogMap[bm.name].profit = bm.profit;
+    });
+
+    const availablePerModel = Object.values(evStockMap).sort((a, b) => b.count - a.count || b.sold - a.sold);
+    const bajajCatalogSummary = Object.values(bajajCatalogMap).sort((a, b) => b.challanCount - a.challanCount || b.soldCount - a.soldCount);
 
     // Recent Floor Activity
     const [recentLeads, recentBookings, recentAgreements, recentExps] = await Promise.all([
@@ -2440,6 +2550,8 @@ app.get('/api/analytics/sales', verifyToken, async (req, res) => {
       expenseByCategory,
       financierBreakdown,
       modelDistribution,
+      evModelDistribution,
+      bajajModelDistribution,
       dtoBreakdown: Object.entries(dtoMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
       variantBreakdown: Object.entries(variantMap).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
       recentSales,
@@ -2448,6 +2560,7 @@ app.get('/api/analytics/sales', verifyToken, async (req, res) => {
       funnelData,
       brokerData,
       availablePerModel,
+      bajajCatalogSummary,
       totalAvailable,
       totalSoldStock: soldStockCount,
     });
@@ -2466,7 +2579,7 @@ app.get('/api/dues/fix-balances', verifyToken, async (req, res) => {
       const totalCollected = collections.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
       const initialDues = parseFloat(agg.payment.dues) || 0;
       const newNetDues = Math.max(0, initialDues - totalCollected);
-      
+
       await Agreement.findByIdAndUpdate(agg._id, {
         $set: { 'payment.netDues': newNetDues.toString() }
       });
@@ -2583,7 +2696,7 @@ app.delete('/api/dues/history/:id', verifyToken, async (req, res) => {
   try {
     const collectionId = req.params.id;
     const collection = await Collection.findById(collectionId);
-    
+
     if (!collection) {
       return res.status(404).json({ message: 'Collection not found' });
     }
@@ -2642,10 +2755,351 @@ app.get('/api/dues/history', verifyToken, async (req, res) => {
 
 // --- Employee Routes ---
 
+// --- Helpers for ShivanshApp User <-> Employee & Enquiry Integration ---
+const PAST_EMPLOYEE_STATUSES = new Set(['Suspended', 'Terminated', 'Left']);
+const normalizePhoneLast10 = (raw) => {
+  const digits = String(raw || '').replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+};
+const normalizeFullName = (raw) => String(raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
+const matchEmployeeToAppUser = (emp, appUsers) => {
+  if (!Array.isArray(appUsers) || appUsers.length === 0) return null;
+  if (emp?.professional?.appUserId) {
+    const byId = appUsers.find((u) => Number(u.id) === Number(emp.professional.appUserId));
+    if (byId) return byId;
+  }
+  const empPhone = normalizePhoneLast10(emp?.personal?.phone);
+  if (empPhone && empPhone.length >= 10) {
+    const byPhone = appUsers.find((u) => normalizePhoneLast10(u.mobile) === empPhone);
+    if (byPhone) return byPhone;
+  }
+  const empName = normalizeFullName(`${emp?.personal?.firstName || ''} ${emp?.personal?.lastName || ''}`);
+  if (empName) {
+    const byName = appUsers.find((u) => normalizeFullName(u.name) === empName);
+    if (byName) return byName;
+  }
+  return null;
+};
+const formatISTTimeLabel = (isoStr) => {
+  if (!isoStr) return '--:--';
+  const d = new Date(isoStr);
+  if (isNaN(d.getTime())) return '--:--';
+  return new Date(d.getTime() + IST_OFFSET_MS).toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: 'UTC',
+  });
+};
+const computeWorkHoursLabel = (checkInIso, checkOutIso) => {
+  if (!checkInIso || !checkOutIso) return checkInIso ? 'In Field' : '--';
+  const diffMs = new Date(checkOutIso).getTime() - new Date(checkInIso).getTime();
+  if (!Number.isFinite(diffMs) || diffMs < 0) return '--';
+  const mins = Math.round(diffMs / 60000);
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return `${h}h ${String(m).padStart(2, '0')}m`;
+};
+const getNextAppDocId = async (appDb, collectionName) => {
+  const top = await appDb.collection(collectionName).find({}, { projection: { id: 1 } }).sort({ id: -1 }).limit(1).toArray();
+  return Number(top[0]?.id || 0) + 1;
+};
+
 app.get('/api/employees', verifyToken, async (req, res) => {
   try {
-    const employees = await Employee.find().sort({ 'professional.joinDate': -1 });
+    const employees = await Employee.find().sort({ 'professional.joinDate': -1 }).lean();
     res.json(employees);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Unified Staff Attendance Summary (backed by ShivanshApp MongoDB)
+app.get('/api/employees/attendance-summary', verifyToken, async (req, res) => {
+  try {
+    const todayIST = getISTDateStr();
+    const requestedMonth = /^\d{4}-\d{2}$/.test(String(req.query.month || ''))
+      ? String(req.query.month)
+      : todayIST.slice(0, 7);
+
+    const [y, m] = requestedMonth.split('-').map(Number);
+    const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const isCurrentMonth = requestedMonth === todayIST.slice(0, 7);
+    const isFutureMonth = requestedMonth > todayIST.slice(0, 7);
+    const elapsedDays = isFutureMonth ? 0 : isCurrentMonth ? Math.min(daysInMonth, Number(todayIST.slice(8, 10))) : daysInMonth;
+
+    const [employees, appDb] = await Promise.all([
+      Employee.find().sort({ 'professional.joinDate': -1 }).lean(),
+      connectAppDB(),
+    ]);
+
+    let appUsers = [];
+    let appAttendance = [];
+    if (appDb) {
+      [appUsers, appAttendance] = await Promise.all([
+        appDb.collection('users').find({}, { projection: { _id: 0, pin_hash: 0 } }).toArray(),
+        appDb.collection('attendance').find({}, { projection: { _id: 0 } }).sort({ attendance_date: -1, check_in_at: -1 }).toArray(),
+      ]);
+    }
+
+    const attByUserId = new Map();
+    for (const rec of appAttendance) {
+      const uid = Number(rec.user_id);
+      if (!attByUserId.has(uid)) attByUserId.set(uid, []);
+      attByUserId.get(uid).push(rec);
+    }
+
+    const matchedAppIds = new Set();
+    const byEmployeeId = {};
+    let activeLinkedCount = 0;
+    let presentTodayLinked = 0;
+    let totalMonthPresentLinked = 0;
+
+    for (const emp of employees) {
+      const empId = String(emp._id);
+      const isPast = PAST_EMPLOYEE_STATUSES.has(emp.professional?.status);
+      const appUser = matchEmployeeToAppUser(emp, appUsers);
+      const userRecords = appUser ? (attByUserId.get(Number(appUser.id)) || []) : [];
+      if (appUser) matchedAppIds.add(Number(appUser.id));
+
+      const todayRec = userRecords.find((r) => r.attendance_date === todayIST) || null;
+      const monthRecords = userRecords.filter((r) => String(r.attendance_date || '').startsWith(requestedMonth));
+      const monthDayNumbers = [...new Set(monthRecords.map((r) => Number(String(r.attendance_date).slice(8, 10))).filter((n) => n >= 1 && n <= 31))].sort((a, b) => a - b);
+
+      // Build last 14 days grid up to todayIST
+      const recent14 = [];
+      const recMap = new Map(userRecords.map((r) => [r.attendance_date, r]));
+      for (let i = 13; i >= 0; i--) {
+        const dStr = addDaysToDateStr(todayIST, -i);
+        const rec = recMap.get(dStr);
+        recent14.push({
+          date: dStr,
+          status: rec ? (rec.status === 'checked_out' ? 'checked_out' : 'present') : 'absent',
+        });
+      }
+
+      const monthRate = elapsedDays > 0 && appUser
+        ? Math.min(100, Math.round((monthDayNumbers.length / elapsedDays) * 100))
+        : 0;
+
+      if (!isPast && appUser) {
+        activeLinkedCount += 1;
+        if (todayRec) presentTodayLinked += 1;
+        totalMonthPresentLinked += monthDayNumbers.length;
+      }
+
+      byEmployeeId[empId] = {
+        employeeId: empId,
+        appLinked: Boolean(appUser),
+        appUser: appUser
+          ? {
+              id: appUser.id,
+              name: appUser.name,
+              mobile: appUser.mobile,
+              role: appUser.role,
+              employee_code: appUser.employee_code,
+              is_active: Boolean(appUser.is_active),
+              device_name: appUser.device_name || null,
+            }
+          : null,
+        todayRecord: todayRec
+          ? {
+              ...todayRec,
+              checkInTime: formatISTTimeLabel(todayRec.check_in_at),
+              checkOutTime: todayRec.check_out_at ? formatISTTimeLabel(todayRec.check_out_at) : null,
+            }
+          : null,
+        month: requestedMonth,
+        monthPresentDays: monthDayNumbers.length,
+        monthDayNumbers,
+        elapsedDays,
+        monthRate,
+        totalPresentDays: userRecords.length,
+        recent14,
+      };
+    }
+
+    // Also calculate raw App field staff metrics (for all active staff in shivanshApp, including not-yet-registered in Desktop)
+    const activeAppStaff = appUsers.filter((u) => u.is_active && u.role !== 'admin');
+    const appTodayStaffIds = new Set(
+      appAttendance.filter((a) => a.attendance_date === todayIST).map((a) => Number(a.user_id))
+    );
+    const presentTodayAllAppStaff = activeAppStaff.filter((u) => appTodayStaffIds.has(Number(u.id))).length;
+    const unlinkedAppUsers = appUsers
+      .filter((u) => u.role !== 'admin' && !matchedAppIds.has(Number(u.id)))
+      .map((u) => {
+        const recs = attByUserId.get(Number(u.id)) || [];
+        return {
+          id: u.id,
+          name: u.name,
+          mobile: u.mobile,
+          employee_code: u.employee_code,
+          is_active: Boolean(u.is_active),
+          todayPresent: recs.some((r) => r.attendance_date === todayIST),
+          monthPresentDays: recs.filter((r) => String(r.attendance_date || '').startsWith(requestedMonth)).length,
+        };
+      });
+
+    const todayRate = activeLinkedCount > 0
+      ? Math.round((presentTodayLinked / activeLinkedCount) * 100)
+      : activeAppStaff.length > 0
+      ? Math.round((presentTodayAllAppStaff / activeAppStaff.length) * 100)
+      : 0;
+
+    const monthRateAvg = activeLinkedCount > 0 && elapsedDays > 0
+      ? Math.min(100, Math.round((totalMonthPresentLinked / (activeLinkedCount * elapsedDays)) * 100))
+      : 0;
+
+    res.json({
+      connected: Boolean(appDb),
+      todayIST,
+      month: requestedMonth,
+      elapsedDays,
+      summary: {
+        activeLinkedCount,
+        presentTodayLinked,
+        activeAppStaffCount: activeAppStaff.length,
+        presentTodayAllAppStaff,
+        todayRate,
+        monthRateAvg,
+      },
+      byEmployeeId,
+      unlinkedAppUsers,
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Single Employee Detailed Attendance History (from ShivanshApp MongoDB)
+app.get('/api/employees/:id/attendance', verifyToken, async (req, res) => {
+  try {
+    const emp = await Employee.findById(req.params.id).lean();
+    if (!emp) return res.status(404).json({ message: 'Employee not found' });
+
+    const todayIST = getISTDateStr();
+    const requestedMonth = /^\d{4}-\d{2}$/.test(String(req.query.month || ''))
+      ? String(req.query.month)
+      : todayIST.slice(0, 7);
+
+    const [y, m] = requestedMonth.split('-').map(Number);
+    const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const isCurrentMonth = requestedMonth === todayIST.slice(0, 7);
+    const isFutureMonth = requestedMonth > todayIST.slice(0, 7);
+    const elapsedDays = isFutureMonth ? 0 : isCurrentMonth ? Math.min(daysInMonth, Number(todayIST.slice(8, 10))) : daysInMonth;
+
+    const appDb = await connectAppDB();
+    if (!appDb) {
+      return res.json({
+        connected: false,
+        appLinked: false,
+        month: requestedMonth,
+        todayIST,
+        summary: { presentDays: 0, checkedOutDays: 0, absentDays: elapsedDays, avgHours: '0.0', attendanceRate: 0, elapsedDays, daysInMonth },
+        presentDayNumbers: [],
+        records: [],
+      });
+    }
+
+    const appUsers = await appDb.collection('users').find({}, { projection: { _id: 0, pin_hash: 0 } }).toArray();
+    const appUser = matchEmployeeToAppUser(emp, appUsers);
+    if (!appUser) {
+      return res.json({
+        connected: true,
+        appLinked: false,
+        month: requestedMonth,
+        todayIST,
+        summary: { presentDays: 0, checkedOutDays: 0, absentDays: elapsedDays, avgHours: '0.0', attendanceRate: 0, elapsedDays, daysInMonth },
+        presentDayNumbers: [],
+        records: [],
+      });
+    }
+
+    const allUserRecords = await appDb
+      .collection('attendance')
+      .find({ user_id: Number(appUser.id) }, { projection: { _id: 0 } })
+      .sort({ attendance_date: -1 })
+      .toArray();
+
+    const monthRecordsRaw = allUserRecords.filter((r) => String(r.attendance_date || '').startsWith(requestedMonth));
+    const presentDayNumbers = [...new Set(monthRecordsRaw.map((r) => Number(String(r.attendance_date).slice(8, 10))).filter((n) => n >= 1 && n <= 31))].sort((a, b) => a - b);
+
+    let totalHoursSum = 0;
+    let totalHoursCount = 0;
+    let checkedOutDays = 0;
+
+    const records = monthRecordsRaw.map((r) => {
+      if (r.check_out_at) {
+        checkedOutDays += 1;
+        const hrs = (new Date(r.check_out_at).getTime() - new Date(r.check_in_at).getTime()) / 3600000;
+        if (Number.isFinite(hrs) && hrs > 0) {
+          totalHoursSum += hrs;
+          totalHoursCount += 1;
+        }
+      }
+      return {
+        id: r.id,
+        attendanceDate: r.attendance_date,
+        status: r.status === 'checked_out' ? 'Checked Out' : 'Present',
+        rawStatus: r.status,
+        hubName: r.hub_name || 'Main Hub',
+        checkInAt: r.check_in_at,
+        checkOutAt: r.check_out_at,
+        checkInTime: formatISTTimeLabel(r.check_in_at),
+        checkOutTime: r.check_out_at ? formatISTTimeLabel(r.check_out_at) : 'Active',
+        hours: computeWorkHoursLabel(r.check_in_at, r.check_out_at),
+        distanceMeters: r.check_in_distance_m ?? null,
+        notes: r.notes || '',
+      };
+    });
+
+    const presentDays = presentDayNumbers.length;
+    const absentDays = Math.max(0, elapsedDays - presentDays);
+    const avgHours = totalHoursCount > 0 ? (totalHoursSum / totalHoursCount).toFixed(1) : (presentDays > 0 ? 'In Field' : '0.0');
+    const attendanceRate = elapsedDays > 0 ? Math.min(100, Math.round((presentDays / elapsedDays) * 100)) : 0;
+
+    // Last 28 days timeline grid for profile dashboard card
+    const recMap = new Map(allUserRecords.map((r) => [r.attendance_date, r]));
+    const recent28 = [];
+    for (let i = 27; i >= 0; i--) {
+      const dStr = addDaysToDateStr(todayIST, -i);
+      const rec = recMap.get(dStr);
+      recent28.push({
+        date: dStr,
+        status: rec ? (rec.status === 'checked_out' ? 'checked_out' : 'present') : 'absent',
+      });
+    }
+
+    res.json({
+      connected: true,
+      appLinked: true,
+      appUser: {
+        id: appUser.id,
+        name: appUser.name,
+        mobile: appUser.mobile,
+        employee_code: appUser.employee_code,
+        role: appUser.role,
+        is_active: Boolean(appUser.is_active),
+        device_name: appUser.device_name || null,
+        id_proof_type: appUser.id_proof_type || null,
+        id_proof_number: appUser.id_proof_number || null,
+      },
+      month: requestedMonth,
+      todayIST,
+      summary: {
+        presentDays,
+        checkedOutDays,
+        absentDays,
+        avgHours,
+        attendanceRate,
+        elapsedDays,
+        daysInMonth,
+        totalAllTimeDays: allUserRecords.length,
+      },
+      presentDayNumbers,
+      recent28,
+      records,
+    });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -2654,11 +3108,16 @@ app.get('/api/employees', verifyToken, async (req, res) => {
 app.post('/api/employees', verifyToken, async (req, res) => {
   try {
     const { personal, professional, financial } = req.body;
-    
-    // Auto-generate Employee ID
-    const count = await Employee.countDocuments();
+
+    // Auto-generate non-colliding Employee ID for current year
     const year = new Date().getFullYear();
-    const employeeId = `EMP-${year}-${(count + 1).toString().padStart(3, '0')}`;
+    const prefix = `EMP-${year}-`;
+    const existingEmps = await Employee.find({ 'professional.employeeId': { $regex: `^${prefix}` } }, 'professional.employeeId').lean();
+    const maxSeq = existingEmps.reduce((max, e) => {
+      const num = parseInt(String(e.professional?.employeeId || '').replace(prefix, ''), 10);
+      return Number.isFinite(num) && num > max ? num : max;
+    }, 0);
+    const employeeId = `${prefix}${(maxSeq + 1).toString().padStart(3, '0')}`;
 
     const newEmployee = await Employee.create({
       personal,
@@ -2675,13 +3134,90 @@ app.post('/api/employees', verifyToken, async (req, res) => {
 app.put('/api/employees/:id', verifyToken, async (req, res) => {
   try {
     const { personal, professional, financial } = req.body;
+    const existing = await Employee.findById(req.params.id);
+    if (!existing) return res.status(404).json({ message: 'Employee not found' });
+
+    const nextStatus = professional?.status || existing.professional?.status;
+    const statusChanged = nextStatus !== existing.professional?.status;
+    const mergedProfessional = {
+      ...(existing.professional?.toObject ? existing.professional.toObject() : existing.professional),
+      ...professional,
+      employeeId: existing.professional?.employeeId || professional?.employeeId,
+    };
+
+    if (statusChanged) {
+      mergedProfessional.statusChangedAt = new Date();
+      if (nextStatus === 'Terminated') mergedProfessional.terminatedAt = new Date();
+      if (nextStatus === 'Suspended') mergedProfessional.suspendedAt = new Date();
+    }
+
     const updatedEmployee = await Employee.findByIdAndUpdate(
       req.params.id,
-      { personal, professional, financial },
-      { new: true }
+      {
+        personal: { ...(existing.personal?.toObject ? existing.personal.toObject() : existing.personal), ...personal },
+        professional: mergedProfessional,
+        financial: { ...(existing.financial?.toObject ? existing.financial.toObject() : existing.financial), ...financial },
+      },
+      { new: true, runValidators: true }
     );
-    if (!updatedEmployee) return res.status(404).json({ message: 'Employee not found' });
     res.json(updatedEmployee);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Suspend, Terminate, Leave, or Reactivate Employee ID
+app.patch('/api/employees/:id/status', verifyToken, async (req, res) => {
+  try {
+    const { status, reason = '', syncAppAccess = true } = req.body || {};
+    const allowed = ['Active', 'On Leave', 'Probation', 'Suspended', 'Terminated', 'Left'];
+    if (!allowed.includes(status)) {
+      return res.status(400).json({ message: `Invalid status. Allowed: ${allowed.join(', ')}` });
+    }
+
+    const existing = await Employee.findById(req.params.id);
+    if (!existing) return res.status(404).json({ message: 'Employee not found' });
+
+    const now = new Date();
+    const updateSet = {
+      'professional.status': status,
+      'professional.statusReason': String(reason || '').trim(),
+      'professional.statusChangedAt': now,
+    };
+    if (status === 'Terminated') updateSet['professional.terminatedAt'] = now;
+    if (status === 'Suspended') updateSet['professional.suspendedAt'] = now;
+    if (status === 'Active') {
+      updateSet['professional.suspendedAt'] = null;
+      updateSet['professional.terminatedAt'] = null;
+    }
+
+    const updated = await Employee.findByIdAndUpdate(
+      req.params.id,
+      { $set: updateSet },
+      { new: true, runValidators: true }
+    );
+
+    // Optionally sync App access for linked ShivanshApp staff member
+    if (syncAppAccess) {
+      try {
+        const appDb = await connectAppDB();
+        if (appDb) {
+          const appUsers = await appDb.collection('users').find({}, { projection: { id: 1, name: 1, mobile: 1, role: 1 } }).toArray();
+          const matchedUser = matchEmployeeToAppUser(updated, appUsers);
+          if (matchedUser && matchedUser.role !== 'admin') {
+            const isInactive = PAST_EMPLOYEE_STATUSES.has(status);
+            await appDb.collection('users').updateOne(
+              { id: matchedUser.id },
+              { $set: { is_active: isInactive ? 0 : 1, updated_at: now.toISOString() } }
+            );
+          }
+        }
+      } catch (appSyncErr) {
+        console.warn('ShivanshApp status sync warning:', appSyncErr.message);
+      }
+    }
+
+    res.json(updated);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -2691,10 +3227,10 @@ app.delete('/api/employees/:id', verifyToken, async (req, res) => {
   try {
     const employee = await Employee.findByIdAndDelete(req.params.id);
     if (!employee) return res.status(404).json({ message: 'Employee not found' });
-    
+
     // Also cleanup any salary records
     await SalaryRecord.deleteMany({ employeeId: req.params.id });
-    
+
     res.json({ message: 'Employee and their payroll history deleted successfully' });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -2705,7 +3241,7 @@ app.delete('/api/employees/:id', verifyToken, async (req, res) => {
 app.post('/api/employees/:id/payroll', verifyToken, async (req, res) => {
   try {
     const { month, year, baseSalary, allowance, incentives, tax, otherAmount, remark, totalPayable, payableDays, totalDaysInMonth, selectedDates } = req.body;
-    
+
     // Check if duplicate for the same month/year
     const existing = await SalaryRecord.findOne({ employeeId: req.params.id, month, year });
     if (existing) return res.status(400).json({ message: 'Payroll for this month/year already processed.' });
@@ -2726,24 +3262,28 @@ app.post('/api/employees/:id/payroll', verifyToken, async (req, res) => {
       selectedDates,
       status: 'Paid'
     });
-    
-    // Auto-generate Expense Entry for Payroll
+
+    // Auto-generate Expense Entry for Payroll (avoid colliding EXP-XXX IDs)
     const emp = await Employee.findById(req.params.id);
     const empName = emp ? `${emp.personal.firstName} ${emp.personal.lastName}` : 'Staff';
-    
-    const count = await Expense.countDocuments();
-    const expenseId = `EXP-${(count + 1).toString().padStart(3, '0')}`;
-    
+
+    const existingExpenses = await Expense.find({ id: { $regex: /^EXP-\d+$/ } }, 'id').lean();
+    const maxExpNum = existingExpenses.reduce((max, ex) => {
+      const n = parseInt(String(ex.id || '').replace('EXP-', ''), 10);
+      return Number.isFinite(n) && n > max ? n : max;
+    }, 0);
+    const expenseId = `EXP-${(maxExpNum + 1).toString().padStart(3, '0')}`;
+
     await Expense.create({
-        id: expenseId,
-        category: 'Salary',
-        description: `Staff Payroll: ${empName} (${month} ${year})`,
-        amount: totalPayable,
-        date: new Date().getDate(),
-        month,
-        year,
-        status: 'Processed',
-        type: 'Payroll'
+      id: expenseId,
+      category: 'Salary',
+      description: `Staff Payroll: ${empName} (${month} ${year})`,
+      amount: totalPayable,
+      date: new Date().getDate(),
+      month,
+      year,
+      status: 'Processed',
+      type: 'Payroll'
     });
 
     res.status(201).json(record);
@@ -2761,15 +3301,15 @@ app.delete('/api/employees/:id/payroll/:recordId', verifyToken, async (req, res)
     // 1. Find and Delete associated Expense
     const emp = await Employee.findById(req.params.id);
     if (emp) {
-        const empName = `${emp.personal.firstName} ${emp.personal.lastName}`;
-        const description = `Staff Payroll: ${empName} (${record.month} ${record.year})`;
-        await Expense.findOneAndDelete({ 
-            category: 'Salary', 
-            type: 'Payroll', 
-            description,
-            month: record.month,
-            year: record.year
-        });
+      const empName = `${emp.personal.firstName} ${emp.personal.lastName}`;
+      const description = `Staff Payroll: ${empName} (${record.month} ${record.year})`;
+      await Expense.findOneAndDelete({
+        category: 'Salary',
+        type: 'Payroll',
+        description,
+        month: record.month,
+        year: record.year
+      });
     }
 
     // 2. Delete the Salary Record
@@ -2790,6 +3330,271 @@ app.get('/api/employees/:id/payroll', verifyToken, async (req, res) => {
   }
 });
 
+// --- ENQUIRIES ROUTES (Backed by ShivanshApp MongoDB: enquiries, followups, users) ---
+const normalizeEnquiryForDesktop = (doc, userMap, fuListMap, todayIST) => {
+  const staff = userMap.get(Number(doc.staff_id));
+  const followups = (fuListMap.get(Number(doc.id)) || []).map((f) => {
+    const fuStaff = userMap.get(Number(f.staff_id));
+    return {
+      id: f.id,
+      enquiryId: f.enquiry_id,
+      staffId: f.staff_id,
+      staffName: fuStaff?.name || staff?.name || 'Staff',
+      scheduledDate: f.scheduled_date,
+      nextFollowupDate: f.next_followup_date,
+      remark: f.remark,
+      outcomeType: f.outcome_type,
+      createdAt: f.created_at,
+    };
+  });
+
+  const nextFu = doc.next_followup_date || null;
+  const daysUntil = nextFu ? diffDaysStr(nextFu, todayIST) : null;
+  const isOverdue = doc.status === 'Open' && nextFu !== null && nextFu < todayIST;
+  const isDueToday = doc.status === 'Open' && nextFu === todayIST;
+
+  // Map chronological followups to Follow Up-1..6 & Message-1..6 for UI/export compatibility
+  const chronologicalFu = [...followups].sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+  const fuFlat = {};
+  for (let i = 0; i < 6; i++) {
+    const fu = chronologicalFu[i];
+    fuFlat[`Follow Up-${i + 1}`] = fu ? (fu.createdAt || fu.scheduledDate || '') : '';
+    fuFlat[`Message-${i + 1}`] = fu ? fu.remark : '';
+  }
+
+  const salesmanName = staff?.name || 'Unassigned';
+  const modelLabel = [doc.manufacturer, doc.model_type].filter(Boolean).join(' ') || 'Vehicle';
+
+  return {
+    id: doc.id,
+    _id: doc._id,
+    staffId: doc.staff_id,
+    name: doc.name || 'Unknown',
+    phone: doc.phone || '',
+    address: doc.address || '',
+    location: doc.location || '',
+    pincode: doc.pincode || '',
+    latitude: doc.latitude ?? null,
+    longitude: doc.longitude ?? null,
+    incomeSource: doc.income_source || '',
+    manufacturer: doc.manufacturer || '',
+    modelType: doc.model_type || '',
+    enquiryType: doc.enquiry_type || 'Warm',
+    status: doc.status || 'Open',
+    remarks: doc.remarks || '',
+    nextFollowupDate: nextFu,
+    lastFollowupAt: doc.last_followup_at || null,
+    createdAt: doc.created_at,
+    updatedAt: doc.updated_at,
+    salesman: salesmanName,
+    salesmanMobile: staff?.mobile || '',
+    salesmanCode: staff?.employee_code || '',
+    followupCount: followups.length,
+    latestRemark: chronologicalFu.length ? chronologicalFu[chronologicalFu.length - 1].remark : (doc.remarks || ''),
+    followups: [...followups].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)),
+    daysUntil,
+    isOverdue,
+    isDueToday,
+    // Legacy/UI compatible aliases
+    Name: doc.name || 'Unknown',
+    Phone: doc.phone || '',
+    Village: doc.address || '',
+    Location: doc.location || '',
+    Pincode: doc.pincode || '',
+    'Income Source': doc.income_source || '',
+    Model: doc.manufacturer || modelLabel,
+    'Model Type': doc.model_type || '',
+    'Model Detail': modelLabel,
+    'Model Nature': doc.enquiry_type || 'Warm',
+    Salesman: salesmanName,
+    'Date Recorded': doc.created_at,
+    'Expected Date': nextFu,
+    Message: doc.remarks || '',
+    ...fuFlat,
+  };
+};
+
+app.get('/api/enquiries', verifyToken, async (req, res) => {
+  try {
+    const appDb = await connectAppDB();
+    if (!appDb) {
+      return res.status(503).json({ message: 'ShivanshApp database not connected', enquiries: [] });
+    }
+
+    const todayIST = getISTDateStr();
+    const rawType = String(req.query.type || req.query.status || 'Open').trim();
+    const normalizedType = rawType.toLowerCase();
+
+    let filter = {};
+    if (normalizedType === 'closed' || normalizedType === 'closed_enquiries' || normalizedType === 'archived') {
+      filter.status = { $in: ['Closed', 'Converted'] };
+    } else if (normalizedType === 'converted') {
+      filter.status = 'Converted';
+    } else if (normalizedType === 'closed_only') {
+      filter.status = 'Closed';
+    } else if (normalizedType === 'announcements' || normalizedType === 'due') {
+      const reminderCutoff = addDaysToDateStr(todayIST, 3);
+      filter = {
+        status: 'Open',
+        next_followup_date: { $ne: null, $lte: reminderCutoff },
+      };
+    } else if (normalizedType === 'all') {
+      filter = {};
+    } else {
+      // Default: 'Open' / 'Enquiries'
+      filter.status = 'Open';
+    }
+
+    const [enqDocs, users, fuDocs] = await Promise.all([
+      appDb.collection('enquiries').find(filter).sort({ created_at: -1, id: -1 }).toArray(),
+      appDb.collection('users').find({}, { projection: { _id: 0, pin_hash: 0 } }).toArray(),
+      appDb.collection('followups').find({}, { projection: { _id: 0 } }).sort({ created_at: 1, id: 1 }).toArray(),
+    ]);
+
+    const userMap = new Map(users.map((u) => [Number(u.id), u]));
+    const fuListMap = new Map();
+    for (const f of fuDocs) {
+      const key = Number(f.enquiry_id);
+      if (!fuListMap.has(key)) fuListMap.set(key, []);
+      fuListMap.get(key).push(f);
+    }
+
+    const enquiries = enqDocs.map((doc) => normalizeEnquiryForDesktop(doc, userMap, fuListMap, todayIST));
+
+    if (normalizedType === 'announcements' || normalizedType === 'due') {
+      const dueList = enquiries.map((e) => ({
+        ...e,
+        'Customer Name': e.name,
+        Date: e.nextFollowupDate || todayIST,
+      }));
+      return res.json({ enquiries: dueList, total: dueList.length, todayIST, source: 'shivanshauto-mongodb' });
+    }
+
+    res.json({ enquiries, total: enquiries.length, todayIST, source: 'shivanshauto-mongodb' });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Close / Convert / Reopen an enquiry in ShivanshApp MongoDB
+const updateEnquiryStatusHandler = async (req, res) => {
+  try {
+    const appDb = await connectAppDB();
+    if (!appDb) return res.status(503).json({ message: 'ShivanshApp database not connected' });
+
+    const paramVal = String(req.params.id || '').trim();
+    const { status = 'Closed', remark = '', nextFollowupDate = null } = req.body || {};
+    const validStatuses = ['Open', 'Converted', 'Closed'];
+    if (!validStatuses.includes(status)) {
+      return res.status(400).json({ message: `Invalid status. Allowed: ${validStatuses.join(', ')}` });
+    }
+
+    const query = /^\d+$/.test(paramVal) && paramVal.length < 10
+      ? { id: Number(paramVal) }
+      : { $or: [{ id: Number(paramVal) || -1 }, { phone: paramVal }] };
+
+    const existing = await appDb.collection('enquiries').findOne(query);
+    if (!existing) return res.status(404).json({ message: 'Enquiry not found' });
+
+    const now = new Date().toISOString();
+    const todayIST = getISTDateStr();
+    const nextDate = status === 'Open' ? (nextFollowupDate || existing.next_followup_date || addDaysToDateStr(todayIST, 2)) : null;
+
+    await appDb.collection('enquiries').updateOne(
+      { id: existing.id },
+      {
+        $set: {
+          status,
+          next_followup_date: nextDate,
+          last_followup_at: now,
+          updated_at: now,
+        },
+      }
+    );
+
+    const logRemark = String(remark || '').trim() || (status === 'Open' ? 'Reopened from Desktop Admin' : `Marked ${status} from Desktop Admin`);
+    const fuId = await getNextAppDocId(appDb, 'followups');
+    await appDb.collection('followups').insertOne({
+      id: fuId,
+      enquiry_id: existing.id,
+      staff_id: existing.staff_id || 1,
+      scheduled_date: existing.next_followup_date || todayIST,
+      next_followup_date: nextDate,
+      remark: logRemark,
+      outcome_type: status === 'Open' ? (existing.enquiry_type || 'Warm') : status,
+      created_at: now,
+    });
+
+    res.json({ success: true, id: existing.id, status, message: `Enquiry marked as ${status}` });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+app.put('/api/enquiries/:id/status', verifyToken, updateEnquiryStatusHandler);
+app.put('/api/enquiries/:id/close', verifyToken, (req, res, next) => {
+  req.body = { status: req.body?.status || 'Closed', ...(req.body || {}) };
+  return updateEnquiryStatusHandler(req, res, next);
+});
+
+app.post('/api/enquiries/:id/followups', verifyToken, async (req, res) => {
+  try {
+    const appDb = await connectAppDB();
+    if (!appDb) return res.status(503).json({ message: 'ShivanshApp database not connected' });
+
+    const { remark, nextFollowupDate, outcomeType } = req.body || {};
+    const cleanRemark = String(remark || '').trim();
+    if (!cleanRemark) return res.status(400).json({ message: 'Remark is required' });
+
+    const enquiry = await appDb.collection('enquiries').findOne({ id: Number(req.params.id) });
+    if (!enquiry) return res.status(404).json({ message: 'Enquiry not found' });
+
+    const normOutcome = ['Hot', 'Warm', 'Cold', 'Converted', 'Closed'].includes(outcomeType)
+      ? outcomeType
+      : (enquiry.enquiry_type || 'Warm');
+    const isClosing = normOutcome === 'Converted' || normOutcome === 'Closed';
+    const todayIST = getISTDateStr();
+    const cleanNextDate = isClosing ? null : (nextFollowupDate || addDaysToDateStr(todayIST, 3));
+
+    const now = new Date().toISOString();
+    const fuId = await getNextAppDocId(appDb, 'followups');
+
+    const fuDoc = {
+      id: fuId,
+      enquiry_id: enquiry.id,
+      staff_id: enquiry.staff_id || 1,
+      scheduled_date: enquiry.next_followup_date || todayIST,
+      next_followup_date: cleanNextDate,
+      remark: cleanRemark,
+      outcome_type: normOutcome,
+      created_at: now,
+    };
+
+    const nextStatus = isClosing ? normOutcome : 'Open';
+    const nextEnqType = ['Hot', 'Warm', 'Cold'].includes(normOutcome) ? normOutcome : enquiry.enquiry_type;
+
+    await Promise.all([
+      appDb.collection('followups').insertOne({ ...fuDoc }),
+      appDb.collection('enquiries').updateOne(
+        { id: enquiry.id },
+        {
+          $set: {
+            enquiry_type: nextEnqType,
+            status: nextStatus,
+            next_followup_date: cleanNextDate,
+            last_followup_at: now,
+            updated_at: now,
+          },
+        }
+      ),
+    ]);
+
+    res.status(201).json({ success: true, followup: fuDoc, status: nextStatus, enquiryType: nextEnqType });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // --- Serve React frontend (production/local fallback) ---
 app.use(express.static(frontendPath));
 
@@ -2800,39 +3605,39 @@ app.get('/api/expenses', verifyToken, async (req, res) => {
     const filter = {};
     if (month) filter.month = month;
     if (year) filter.year = Number(year);
-    
+
     // Self-Healing: Backfill missing payroll expenses for the filtered period
     if (month && year) {
-        const salaries = await SalaryRecord.find({ month, year: Number(year) });
-        for (const sal of salaries) {
-            // Check if expense exists for this specific salary record
-            const emp = await Employee.findById(sal.employeeId);
-            const empName = emp ? `${emp.personal.firstName} ${emp.personal.lastName}` : 'Staff';
-            const description = `Staff Payroll: ${empName} (${month} ${year})`;
-            
-            const existingExpense = await Expense.findOne({ 
-                category: 'Salary', 
-                type: 'Payroll', 
-                description,
-                month,
-                year: Number(year)
-            });
-            
-            if (!existingExpense) {
-                const count = await Expense.countDocuments();
-                await Expense.create({
-                    id: `EXP-${(count + 1).toString().padStart(3, '0')}`,
-                    category: 'Salary',
-                    description,
-                    amount: sal.totalPayable,
-                    date: 1, // Use 1st of month for historical backfills 
-                    month,
-                    year: Number(year),
-                    status: 'Processed',
-                    type: 'Payroll'
-                });
-            }
+      const salaries = await SalaryRecord.find({ month, year: Number(year) });
+      for (const sal of salaries) {
+        // Check if expense exists for this specific salary record
+        const emp = await Employee.findById(sal.employeeId);
+        const empName = emp ? `${emp.personal.firstName} ${emp.personal.lastName}` : 'Staff';
+        const description = `Staff Payroll: ${empName} (${month} ${year})`;
+
+        const existingExpense = await Expense.findOne({
+          category: 'Salary',
+          type: 'Payroll',
+          description,
+          month,
+          year: Number(year)
+        });
+
+        if (!existingExpense) {
+          const count = await Expense.countDocuments();
+          await Expense.create({
+            id: `EXP-${(count + 1).toString().padStart(3, '0')}`,
+            category: 'Salary',
+            description,
+            amount: sal.totalPayable,
+            date: 1, // Use 1st of month for historical backfills 
+            month,
+            year: Number(year),
+            status: 'Processed',
+            type: 'Payroll'
+          });
         }
+      }
     }
 
     const expenses = await Expense.find(filter).sort({ createdAt: -1 });
@@ -2845,7 +3650,7 @@ app.get('/api/expenses', verifyToken, async (req, res) => {
 app.post('/api/expenses', verifyToken, async (req, res) => {
   try {
     const { category, description, amount, date, month, year } = req.body;
-    
+
     const count = await Expense.countDocuments();
     const expenseId = `EXP-${(count + 1).toString().padStart(3, '0')}`;
 
@@ -2860,7 +3665,7 @@ app.post('/api/expenses', verifyToken, async (req, res) => {
       status: 'Paid',
       type: 'Manual'
     });
-    
+
     res.status(201).json(newExpense);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -2871,11 +3676,11 @@ app.delete('/api/expenses/:id', verifyToken, async (req, res) => {
   try {
     const expense = await Expense.findById(req.params.id);
     if (!expense) return res.status(404).json({ message: 'Expense not found' });
-    
+
     if (expense.type === 'Payroll') {
-        return res.status(403).json({ message: 'Automated payroll expenses cannot be deleted manually.' });
+      return res.status(403).json({ message: 'Automated payroll expenses cannot be deleted manually.' });
     }
-    
+
     await Expense.findByIdAndDelete(req.params.id);
     res.json({ message: 'Expense deleted successfully' });
   } catch (error) {
@@ -2916,15 +3721,15 @@ app.get('/api/ledger', verifyToken, async (req, res) => {
 app.post('/api/ledger', verifyToken, async (req, res) => {
   try {
     const { date, description, category, type, transactionPurpose, amount, partyId, partyName, paymentMethod } = req.body;
-    
+
     // Calculate running balance based on the most recent entry
     const lastEntry = await Ledger.findOne().sort({ date: -1, createdAt: -1 });
     let previousBalance = lastEntry ? lastEntry.balance : 0;
-    
+
     let newBalance = previousBalance;
     if (type === 'Credit') newBalance += Number(amount);
     if (type === 'Debit') newBalance -= Number(amount);
-    
+
     const entry = await Ledger.create({
       date,
       description,
@@ -2937,7 +3742,7 @@ app.post('/api/ledger', verifyToken, async (req, res) => {
       partyName: partyName || '',
       paymentMethod: paymentMethod || 'Cash'
     });
-    
+
     const populatedEntry = await Ledger.findById(entry._id).populate('partyId');
     res.status(201).json(populatedEntry);
   } catch (error) {
@@ -3047,14 +3852,14 @@ app.patch('/api/spare-stocks/:id/restock', verifyToken, async (req, res) => {
   try {
     const { qty } = req.body;
     if (!qty || qty <= 0) return res.status(400).json({ error: 'Quantity must be greater than 0' });
-    
+
     const stock = await SpareStock.findById(req.params.id);
     if (!stock) return res.status(404).json({ error: 'Stock item not found' });
-    
+
     stock.qty = (stock.qty || 0) + Number(qty);
     stock.status = 'Available';
     await stock.save();
-    
+
     res.json(stock);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -3066,11 +3871,11 @@ app.patch('/api/spare-stocks/:id/manual-stock-out', verifyToken, async (req, res
   try {
     const stock = await SpareStock.findById(req.params.id);
     if (!stock) return res.status(404).json({ error: 'Stock item not found' });
-    
+
     stock.qty = 0;
     stock.status = 'Out of Stock';
     await stock.save();
-    
+
     res.json(stock);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -3148,17 +3953,17 @@ app.get('/api/spare-analytics', verifyToken, async (req, res) => {
     const now = new Date();
 
     if (period === 'this_month') {
-        const start = new Date(now.getFullYear(), now.getMonth(), 1);
-        billQuery.createdAt = { $gte: start };
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      billQuery.createdAt = { $gte: start };
     } else if (period === 'last_month') {
-        const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-        const end = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
-        billQuery.createdAt = { $gte: start, $lte: end };
+      const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const end = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
+      billQuery.createdAt = { $gte: start, $lte: end };
     } else if (period === 'custom' && month) {
-        const [year, m] = month.split('-');
-        const start = new Date(year, parseInt(m) - 1, 1);
-        const end = new Date(year, parseInt(m), 0, 23, 59, 59, 999);
-        billQuery.createdAt = { $gte: start, $lte: end };
+      const [year, m] = month.split('-');
+      const start = new Date(year, parseInt(m) - 1, 1);
+      const end = new Date(year, parseInt(m), 0, 23, 59, 59, 999);
+      billQuery.createdAt = { $gte: start, $lte: end };
     }
 
     const bills = await SpareBill.find(billQuery).sort({ createdAt: -1 });
@@ -3168,15 +3973,15 @@ app.get('/api/spare-analytics', verifyToken, async (req, res) => {
     // Total revenue from all bills
     const totalRevenue = bills.reduce((sum, b) => sum + b.totalAmount, 0);
     const totalLabourRevenue = bills.reduce((sum, b) => {
-        const legacyLabour = b.labourCharge || 0;
-        const listLabour = (b.labourList || []).reduce((s, l) => s + (l.amount || 0), 0);
-        return sum + legacyLabour + listLabour;
+      const legacyLabour = b.labourCharge || 0;
+      const listLabour = (b.labourList || []).reduce((s, l) => s + (l.amount || 0), 0);
+      return sum + legacyLabour + listLabour;
     }, 0);
-    
+
     // Cost calculation: for each bill item, find the stock's purchaseRate
     const stockMap = {};
     stocks.forEach(s => { stockMap[s._id.toString()] = s; });
-    
+
     let totalCost = 0;
     let totalItemsSold = 0;
     bills.forEach(b => {
@@ -3197,7 +4002,7 @@ app.get('/api/spare-analytics', verifyToken, async (req, res) => {
       const key = d.toLocaleString('default', { month: 'short', year: '2-digit' });
       monthlyData[key] = { name: key, revenue: 0, cost: 0, profit: 0, bills: 0 };
     }
-    
+
     bills.forEach(b => {
       const d = new Date(b.createdAt);
       const key = d.toLocaleString('default', { month: 'short', year: '2-digit' });
@@ -3322,4 +4127,4 @@ app.use((err, req, res, next) => {
   });
 });
 
-module.exports = app;
+module.exports = app;

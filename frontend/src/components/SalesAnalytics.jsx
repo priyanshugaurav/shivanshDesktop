@@ -128,6 +128,8 @@ const SalesAnalytics = ({ theme: t }) => {
 
     const [chartMode, setChartMode] = useState('profit_expense');
     const [bottomTab, setBottomTab] = useState('transactions');
+    const [modelBrandTab, setModelBrandTab] = useState('ALL'); // 'ALL' | 'EV' | 'BAJAJ'
+    const [stockBrandTab, setStockBrandTab] = useState('EV'); // 'EV' | 'BAJAJ'
 
     const fetchAnalyticsData = useCallback(async () => {
         const token = localStorage.getItem('token');
@@ -188,7 +190,11 @@ const SalesAnalytics = ({ theme: t }) => {
     const maxExpenseCat = Math.max(...expenseCategories.map((e) => e.amount || 0), 1);
 
     const financiers = analyticsData?.financierBreakdown || [];
-    const models = analyticsData?.modelDistribution || [];
+    const models = useMemo(() => {
+        if (modelBrandTab === 'EV') return analyticsData?.evModelDistribution || [];
+        if (modelBrandTab === 'BAJAJ') return analyticsData?.bajajModelDistribution || [];
+        return analyticsData?.modelDistribution || [];
+    }, [analyticsData, modelBrandTab]);
     const maxModelUnits = Math.max(...models.map((m) => m.value || 0), 1);
 
     const handleExportReport = () => {
@@ -614,13 +620,32 @@ const SalesAnalytics = ({ theme: t }) => {
 
                     {/* Brand & Model Profitability (6 cols) */}
                     <div className="lg:col-span-6 bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs">
-                        <div className="flex items-center justify-between mb-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                             <h3 className="text-base font-extrabold text-slate-900">Brand &amp; Model Performance</h3>
-                            <span className="text-xs font-bold text-slate-400">Profit / Sales</span>
+                            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+                                {[
+                                    { id: 'ALL', label: 'All' },
+                                    { id: 'EV', label: 'Rajhans (EV)' },
+                                    { id: 'BAJAJ', label: 'Bajaj' },
+                                ].map((tab) => (
+                                    <button
+                                        key={tab.id}
+                                        onClick={() => setModelBrandTab(tab.id)}
+                                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-all ${
+                                            modelBrandTab === tab.id ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-900'
+                                        }`}
+                                    >
+                                        {tab.label}
+                                    </button>
+                                ))}
+                            </div>
                         </div>
 
                         <div className="grid grid-cols-2 gap-2.5 mb-4">
-                            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                            <div
+                                onClick={() => setModelBrandTab('EV')}
+                                className={`p-3 rounded-xl border cursor-pointer transition-colors ${modelBrandTab === 'EV' ? 'bg-emerald-50/70 border-emerald-200' : 'bg-slate-50 border-slate-100 hover:border-slate-200'}`}
+                            >
                                 <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
                                     <span>EV / Rajhans</span>
                                     <span>{s.evUnits || 0} units</span>
@@ -628,7 +653,10 @@ const SalesAnalytics = ({ theme: t }) => {
                                 <div className="text-base font-black text-slate-900 tabular-nums mt-0.5">{formatINR(s.evNetProfit)}</div>
                                 <div className="text-[10px] text-slate-400 font-medium">Sales: {formatCompactINR(s.evRevenue)}</div>
                             </div>
-                            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+                            <div
+                                onClick={() => setModelBrandTab('BAJAJ')}
+                                className={`p-3 rounded-xl border cursor-pointer transition-colors ${modelBrandTab === 'BAJAJ' ? 'bg-indigo-50/70 border-indigo-200' : 'bg-slate-50 border-slate-100 hover:border-slate-200'}`}
+                            >
                                 <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
                                     <span>Bajaj</span>
                                     <span>{s.bajajUnits || 0} units</span>
@@ -638,14 +666,22 @@ const SalesAnalytics = ({ theme: t }) => {
                             </div>
                         </div>
 
-                        <div className="space-y-2 max-h-[150px] overflow-y-auto pr-1">
-                            {models.map((m, idx) => {
+                        <div className="space-y-2 max-h-[160px] overflow-y-auto pr-1">
+                            {models.length === 0 ? (
+                                <div className="py-6 text-center text-xs font-bold text-slate-400">No models in selected period</div>
+                            ) : models.map((m, idx) => {
                                 const widthPct = Math.round((m.value / maxModelUnits) * 100);
+                                const isBajajM = m.brand === 'BAJAJ';
                                 return (
-                                    <div key={m.name} className="space-y-1">
-                                        <div className="flex items-center justify-between text-xs font-bold">
-                                            <span className="text-slate-700 truncate">{m.name} ({m.value})</span>
-                                            <span className="text-slate-900 tabular-nums">
+                                    <div key={`${m.brand || ''}-${m.name}`} className="space-y-1">
+                                        <div className="flex items-center justify-between text-xs font-bold gap-2">
+                                            <span className="flex items-center gap-1.5 text-slate-700 truncate">
+                                                <span className="truncate">{m.name} ({m.value})</span>
+                                                <span className={`px-1.5 py-0.2 rounded text-[9px] font-black uppercase shrink-0 ${isBajajM ? 'bg-indigo-50 text-indigo-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                                                    {isBajajM ? 'Bajaj' : 'EV'}
+                                                </span>
+                                            </span>
+                                            <span className="text-slate-900 tabular-nums shrink-0">
                                                 {formatINR(m.profit)} <span className="text-slate-400 font-medium">/ {formatCompactINR(m.revenue)}</span>
                                             </span>
                                         </div>
@@ -654,7 +690,7 @@ const SalesAnalytics = ({ theme: t }) => {
                                                 className="h-full rounded-full"
                                                 style={{
                                                     width: `${widthPct}%`,
-                                                    backgroundColor: idx === 0 ? THEME_COLOR : '#334155',
+                                                    backgroundColor: isBajajM ? '#4f46e5' : idx === 0 ? THEME_COLOR : '#334155',
                                                 }}
                                             />
                                         </div>
@@ -705,27 +741,70 @@ const SalesAnalytics = ({ theme: t }) => {
                         </div>
 
                         <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-xs">
-                            <div className="flex items-center justify-between mb-4">
+                            <div className="flex items-center justify-between mb-3">
                                 <div>
-                                    <h3 className="text-base font-extrabold text-slate-900">Available Stock</h3>
+                                    <h3 className="text-base font-extrabold text-slate-900">Stock &amp; Model Split</h3>
                                     <p className="text-xs text-slate-400 font-medium">
-                                        {analyticsData?.totalAvailable || 0} available · {analyticsData?.totalSoldStock || 0} sold
+                                        {stockBrandTab === 'EV'
+                                            ? `Rajhans EV: ${analyticsData?.totalAvailable || 0} available · ${analyticsData?.totalSoldStock || 0} sold`
+                                            : `Bajaj Catalog (${(analyticsData?.bajajCatalogSummary || []).length} models · no chassis stock)`}
                                     </p>
                                 </div>
                                 <Package className={`w-4 h-4 ${t.text}`} />
                             </div>
-                            <div className="space-y-1.5 max-h-[180px] overflow-y-auto pr-1">
-                                {(analyticsData?.availablePerModel || []).length === 0 ? (
-                                    <div className="py-6 text-center text-xs font-bold text-slate-400">No stock available</div>
+                            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl mb-3">
+                                <button
+                                    onClick={() => setStockBrandTab('EV')}
+                                    className={`flex-1 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition-all ${
+                                        stockBrandTab === 'EV' ? 'bg-white text-emerald-700 shadow-2xs' : 'text-slate-500 hover:text-slate-900'
+                                    }`}
+                                >
+                                    Rajhans EV ({analyticsData?.totalAvailable || 0} Left)
+                                </button>
+                                <button
+                                    onClick={() => setStockBrandTab('BAJAJ')}
+                                    className={`flex-1 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition-all ${
+                                        stockBrandTab === 'BAJAJ' ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-500 hover:text-slate-900'
+                                    }`}
+                                >
+                                    Bajaj Models ({(analyticsData?.bajajCatalogSummary || []).length})
+                                </button>
+                            </div>
+                            <div className="space-y-1.5 max-h-[190px] overflow-y-auto pr-1">
+                                {stockBrandTab === 'EV' ? (
+                                    (analyticsData?.availablePerModel || []).length === 0 ? (
+                                        <div className="py-6 text-center text-xs font-bold text-slate-400">No EV stock recorded</div>
+                                    ) : (
+                                        (analyticsData?.availablePerModel || []).map((item) => (
+                                            <div key={item.name} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50">
+                                                <span className="text-xs font-bold text-slate-800">{item.name}</span>
+                                                <div className="flex items-center gap-2">
+                                                    <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[11px] font-black text-slate-900 tabular-nums">
+                                                        {item.count} avail
+                                                    </span>
+                                                    <span className="text-[10px] font-bold text-slate-400 tabular-nums">{item.sold || 0} sold</span>
+                                                </div>
+                                            </div>
+                                        ))
+                                    )
                                 ) : (
-                                    (analyticsData?.availablePerModel || []).map((item) => (
-                                        <div key={item.name} className="flex items-center justify-between p-2 rounded-xl bg-slate-50">
-                                            <span className="text-xs font-bold text-slate-800">{item.name}</span>
-                                            <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[11px] font-black text-slate-900 tabular-nums">
-                                                {item.count}
-                                            </span>
-                                        </div>
-                                    ))
+                                    (analyticsData?.bajajCatalogSummary || []).length === 0 ? (
+                                        <div className="py-6 text-center text-xs font-bold text-slate-400">No Bajaj catalog models added</div>
+                                    ) : (
+                                        (analyticsData?.bajajCatalogSummary || []).map((item) => (
+                                            <div key={item.name} className="flex items-center justify-between p-2.5 rounded-xl bg-indigo-50/50 border border-indigo-100/70">
+                                                <div>
+                                                    <span className="block text-xs font-bold text-slate-800">{item.name}</span>
+                                                    <span className="block text-[9px] font-bold text-indigo-600 uppercase">Bajaj · Catalog Only</span>
+                                                </div>
+                                                <div className="text-right">
+                                                    <span className="px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-[11px] font-black text-indigo-700 tabular-nums">
+                                                        {item.challanCount || 0} delivered
+                                                    </span>
+                                                </div>
+                                            </div>
+                                        ))
+                                    )
                                 )}
                             </div>
                         </div>

@@ -80,29 +80,36 @@ const Sparkline = ({ data, color = "#fff", height = 50 }) => {
 
 // B. Donut Chart
 const DonutChart = ({ segments, size = 160, thickness = 15, label, subLabel }) => {
-    let acc = 0;
     const total = segments.reduce((a, b) => a + b.value, 0) || 1;
     const radius = size / 2;
     const circumference = 2 * Math.PI * (radius - thickness);
 
+    const { items: computedSegments } = segments.reduce(
+        (state, seg) => {
+            if (seg.value === 0) return state;
+            const percent = seg.value / total;
+            state.items.push({
+                color: seg.color,
+                strokeDasharray: `${percent * circumference} ${circumference}`,
+                strokeDashoffset: -state.acc * circumference,
+            });
+            state.acc += percent;
+            return state;
+        },
+        { acc: 0, items: [] }
+    );
+
     return (
         <div className="relative flex items-center justify-center" style={{ width: size, height: size }}>
             <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="transform -rotate-90">
-                {segments.map((seg, i) => {
-                    if (seg.value === 0) return null;
-                    const percent = (seg.value / total);
-                    const strokeDasharray = `${percent * circumference} ${circumference}`;
-                    const strokeDashoffset = -acc * circumference;
-                    acc += percent;
-                    return (
-                        <circle
-                            key={i} cx={size / 2} cy={size / 2} r={(size - thickness) / 2}
-                            fill="transparent" stroke={seg.color} strokeWidth={thickness}
-                            strokeDasharray={strokeDasharray} strokeDashoffset={strokeDashoffset}
-                            strokeLinecap="round" className="transition-all duration-1000 ease-out hover:opacity-80"
-                        />
-                    );
-                })}
+                {computedSegments.map((seg, i) => (
+                    <circle
+                        key={i} cx={size / 2} cy={size / 2} r={(size - thickness) / 2}
+                        fill="transparent" stroke={seg.color} strokeWidth={thickness}
+                        strokeDasharray={seg.strokeDasharray} strokeDashoffset={seg.strokeDashoffset}
+                        strokeLinecap="round" className="transition-all duration-1000 ease-out hover:opacity-80"
+                    />
+                ))}
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
                 <span className="text-3xl font-extrabold text-slate-800">{label || total}</span>
@@ -166,7 +173,7 @@ const HeatmapGrid = ({ data, colorHex }) => {
         for (let i = 83; i >= 0; i--) {
             const d = new Date();
             d.setDate(d.getDate() - i);
-            const key = d.toLocaleDateString('en-US');
+            const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
             const count = data[key] || 0;
             result.push({ date: key, count, level: Math.min(count, 4) });
         }
@@ -184,7 +191,7 @@ const HeatmapGrid = ({ data, colorHex }) => {
                     style={{ backgroundColor: colorHex, opacity: getOpacity(d.level) }}
                 >
                     <div className="hidden group-hover:block absolute bottom-full left-1/2 -translate-x-1/2 mb-1 bg-slate-900 text-white text-[9px] px-2 py-1 rounded whitespace-nowrap z-30 shadow-sm font-medium">
-                        {d.date}: {d.count} Leads
+                        {formatDate(d.date)}: {d.count} Leads
                     </div>
                 </div>
             ))}
@@ -203,7 +210,7 @@ const processData = (data, announcements, days) => {
 
     // --- ENQUIRY PROCESSING ---
     const filtered = days === 'All' ? data : data.filter(d => {
-        const date = parseDate(d['Date Recorded']);
+        const date = parseDate(d['Date Recorded'] || d.createdAt);
         return date && date >= cutoff;
     });
 
@@ -218,61 +225,62 @@ const processData = (data, announcements, days) => {
         forecast: { 'This Week': 0, 'Next 15d': 0, 'Next 30d': 0, 'Later': 0 }
     };
 
-    let funnel = { recorded: 0, fu1: 0, fu2: 0, fu3: 0 };
+    let funnel = { recorded: 0, fu1: 0, fu2: 0, fu3: 0, converted: 0 };
     let hotLeadsData = [];
     let warmLeadsCount = 0;
     let coldLeadsCount = 0;
 
-    // Calculate Pipeline Metrics from FULL data (ignores time filter)
+    // Calculate Hot / Warm / Cold metrics from real enquiry_type across dataset
     data.forEach(row => {
+        const nature = row.enquiryType || row['Model Nature'] || 'Warm';
         const detail = {
-            name: row['Name'] || 'Unknown',
-            phone: row['Phone'] || 'N/A',
-            date: row['Follow Up-3'] || row['Follow Up-2'] || row['Follow Up-1'] || row['Date Recorded']
+            name: row.name || row['Name'] || 'Unknown',
+            phone: row.phone || row['Phone'] || 'N/A',
+            date: row.nextFollowupDate || row['Expected Date'] || row.createdAt || row['Date Recorded']
         };
 
-        if (row['Follow Up-3']) {
+        if (nature === 'Hot') {
             hotLeadsData.push(detail);
-        } else if (row['Follow Up-1'] || row['Follow Up-2']) {
-            warmLeadsCount++;
-        } else {
+        } else if (nature === 'Cold') {
             coldLeadsCount++;
+        } else {
+            warmLeadsCount++;
         }
     });
     const hotLeadsCount = hotLeadsData.length;
 
     filtered.forEach(row => {
-        const recDate = parseDate(row['Date Recorded']);
+        const recDate = parseDate(row['Date Recorded'] || row.createdAt);
         if (!recDate) return;
 
         // Nature
-        const nature = row['Model Nature'] || 'Unspecified';
+        const nature = row.enquiryType || row['Model Nature'] || 'Unspecified';
         counts.nature[nature] = (counts.nature[nature] || 0) + 1;
 
         // Models
-        const model = row['Model'] || 'Unknown';
+        const model = row.manufacturer || row['Model'] || 'Unknown';
         counts.model[model] = (counts.model[model] || 0) + 1;
-        const mType = row['Model Type'] || 'General';
+        const mType = row.modelType || row['Model Type'] || 'General';
         counts.modelType[mType] = (counts.modelType[mType] || 0) + 1;
 
         // Source
-        const source = row['Income Source'] || 'Not Stated';
+        const source = row.incomeSource || row['Income Source'] || 'Not Stated';
         counts.source[source] = (counts.source[source] || 0) + 1;
         
         // Salesman
-        const sm = row['Salesman'] || 'Unassigned';
+        const sm = row.salesman || row['Salesman'] || 'Unassigned';
         if (!counts.salesman[sm]) counts.salesman[sm] = { label: sm, total: 0, hot: 0, warm: 0, cold: 0 };
         counts.salesman[sm].total++;
-        if(nature === 'Hot') counts.salesman[sm].hot++;
-        else if(nature === 'Warm') counts.salesman[sm].warm++;
+        if (nature === 'Hot') counts.salesman[sm].hot++;
+        else if (nature === 'Warm') counts.salesman[sm].warm++;
         else counts.salesman[sm].cold++;
 
-        // Pincode
-        const pin = row['Pincode'] || 'Unknown';
+        // Location/Pincode
+        const pin = row.pincode || row['Pincode'] || 'Unknown';
         counts.pincode[pin] = (counts.pincode[pin] || 0) + 1;
 
-        // Time Stats
-        const dateKey = recDate.toLocaleDateString('en-US');
+        // Time Stats (YYYY-MM-DD local date key)
+        const dateKey = `${recDate.getFullYear()}-${String(recDate.getMonth() + 1).padStart(2, '0')}-${String(recDate.getDate()).padStart(2, '0')}`;
         counts.daily[dateKey] = (counts.daily[dateKey] || 0) + 1;
         
         const daysShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -285,7 +293,7 @@ const processData = (data, announcements, days) => {
         else counts.aging['Stale (>30d)']++;
 
         // Forecast
-        const expDate = parseDate(row['Expected Date']);
+        const expDate = parseDate(row.nextFollowupDate || row['Expected Date']);
         if (expDate) {
             const daysUntil = Math.ceil((expDate - now) / (1000 * 60 * 60 * 24));
             if (daysUntil >= 0 && daysUntil <= 7) counts.forecast['This Week']++;
@@ -294,11 +302,13 @@ const processData = (data, announcements, days) => {
             else counts.forecast['Later']++;
         }
 
-        // Funnel
+        // Funnel from real followups array or Follow Up-1..3
+        const fuLen = Array.isArray(row.followups) ? row.followups.length : 0;
         funnel.recorded++;
-        if (row['Follow Up-1']) funnel.fu1++;
-        if (row['Follow Up-2']) funnel.fu2++;
-        if (row['Follow Up-3']) funnel.fu3++;
+        if (fuLen >= 1 || row['Follow Up-1']) funnel.fu1++;
+        if (fuLen >= 2 || row['Follow Up-2']) funnel.fu2++;
+        if (fuLen >= 3 || row['Follow Up-3']) funnel.fu3++;
+        if (row.status === 'Converted') funnel.converted++;
     });
 
     // --- ANNOUNCEMENT PROCESSING ---
@@ -351,7 +361,7 @@ const processData = (data, announcements, days) => {
             { label: 'Total Enquiries', value: funnel.recorded, color: '#94a3b8' },
             { label: 'First Follow-up', value: funnel.fu1, color: '#64748b' },
             { label: 'Second Follow-up', value: funnel.fu2, color: '#475569' },
-            { label: 'Third Follow-up', value: funnel.fu3, color: '#1e293b' },
+            { label: 'Converted Leads', value: funnel.converted, color: '#10b981' },
         ],
         salesmanStack,
         trendValues,
@@ -359,6 +369,7 @@ const processData = (data, announcements, days) => {
         hotLeads: hotLeadsCount,
         hotLeadsData: hotLeadsData,
         warmLeads: warmLeadsCount,
+        coldLeads: coldLeadsCount,
         topSalesman: salesmanStack[0] || { label: 'None', total: 0 },
         announceData,
         totalAnnouncements
@@ -372,24 +383,15 @@ const processData = (data, announcements, days) => {
 const EnquiryStats = ({ theme }) => {
     const [timeRange, setTimeRange] = useState('All');
     const [refreshKey, setRefreshKey] = useState(0); 
-    const [lastUpdated, setLastUpdated] = useState(new Date());
+    const [lastUpdated, setLastUpdated] = useState(() => new Date());
     const [isAutoRefreshing, setIsAutoRefreshing] = useState(false);
     
     // Modal State
     const [modalOpen, setModalOpen] = useState(false);
     const [modalData, setModalData] = useState(null);
 
-    const { data, loading } = useEnquiries('Enquiries', [refreshKey]);
+    const { data, loading } = useEnquiries('All', [refreshKey]);
     const { data: announceData, loading: announceLoading } = useEnquiries('Announcements', [refreshKey]);
-    
-    // --- AUTO REFRESH LOGIC (30 Seconds) ---
-    useEffect(() => {
-        const intervalId = setInterval(() => {
-            handleRefresh();
-        }, 30000); 
-
-        return () => clearInterval(intervalId);
-    }, []);
 
     const handleRefresh = useCallback(() => {
         setIsAutoRefreshing(true);
@@ -397,7 +399,17 @@ const EnquiryStats = ({ theme }) => {
         setTimeout(() => {
             setLastUpdated(new Date());
             setIsAutoRefreshing(false);
-        }, 1000); 
+        }, 800); 
+    }, []);
+    
+    // --- AUTO REFRESH LOGIC (30 Seconds) ---
+    useEffect(() => {
+        const intervalId = setInterval(() => {
+            setRefreshKey(prev => prev + 1);
+            setLastUpdated(new Date());
+        }, 30000); 
+
+        return () => clearInterval(intervalId);
     }, []);
 
     const handleOpenModal = (data) => {
@@ -586,13 +598,13 @@ const EnquiryStats = ({ theme }) => {
                         segments={[
                             { value: stats.hotLeads, color: '#f43f5e' },
                             { value: stats.warmLeads, color: '#f59e0b' },
-                            { value: stats.total - stats.hotLeads - stats.warmLeads, color: '#e2e8f0' },
+                            { value: stats.coldLeads, color: '#3b82f6' },
                         ]} 
                     />
                     <div className="grid grid-cols-3 gap-2 w-full mt-6">
                         <div className="text-center p-2 rounded bg-rose-50 border border-rose-100"><span className="block text-lg font-bold text-rose-600">{stats.hotLeads}</span><span className="text-[10px] font-bold text-rose-400 uppercase">Hot</span></div>
                         <div className="text-center p-2 rounded bg-amber-50 border border-amber-100"><span className="block text-lg font-bold text-amber-600">{stats.warmLeads}</span><span className="text-[10px] font-bold text-amber-400 uppercase">Warm</span></div>
-                        <div className="text-center p-2 rounded bg-slate-50 border border-slate-100"><span className="block text-lg font-bold text-slate-500">{stats.total - stats.hotLeads - stats.warmLeads}</span><span className="text-[10px] font-bold text-slate-400 uppercase">Cold</span></div>
+                        <div className="text-center p-2 rounded bg-blue-50 border border-blue-100"><span className="block text-lg font-bold text-blue-600">{stats.coldLeads}</span><span className="text-[10px] font-bold text-blue-400 uppercase">Cold</span></div>
                     </div>
                 </div>
             </div>

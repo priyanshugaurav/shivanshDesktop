@@ -1,98 +1,146 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 
-const API_URL = "https://script.google.com/macros/s/AKfycbwAa8i5k1Faw2MZKOMUgDljqmATAg-n1fD-NNzc5jUR3qbfPE0BfaRjGBS2TAaVQkw/exec";
-const CACHE_DURATION = 30 * 1000; // 30 seconds
+export const useEnquiries = (type = 'Enquiries', dependencies = []) => {
+  const [data, setData] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [lastUpdated, setLastUpdated] = useState(null);
+  const [meta, setMeta] = useState({ total: 0, todayIST: null, source: 'shivanshauto-mongodb' });
+  const mountedRef = useRef(true);
 
-export const useEnquiries = (sheetName = 'Enquiries') => {
-    const [data, setData] = useState([]);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState(null);
-    const [lastUpdated, setLastUpdated] = useState(null);
-
-    // Dynamic Cache Key: Ensures 'Enquiries' and 'Announcements' don't overwrite each other
-    const cacheKey = `nexus_cache_${sheetName}`;
-
-    const fetchData = useCallback(async (forceRefresh = false) => {
-        setLoading(true);
-        setError(null);
-
-        // 1. Check Cache
-        if (!forceRefresh) {
-            const cached = localStorage.getItem(cacheKey);
-            if (cached) {
-                try {
-                    const { data: cachedData, timestamp } = JSON.parse(cached);
-                    const isFresh = (Date.now() - timestamp) < CACHE_DURATION;
-                    
-                    if (isFresh) {
-                        console.log(`Using cached data for ${sheetName}`);
-                        setData(cachedData);
-                        setLastUpdated(timestamp);
-                        setLoading(false);
-                        return;
-                    }
-                } catch (e) {
-                    console.warn("Cache parsing error", e);
-                    localStorage.removeItem(cacheKey);
-                }
-            }
-        }
-
-        // 2. Fetch from Network
-        try {
-            console.log(`Fetching ${sheetName} from Google Sheets...`);
-            // Ensure we pass the specific sheetName to the API
-            const response = await fetch(`${API_URL}?action=getSheetData&sheet=${sheetName}`);
-            const result = await response.json();
-
-            if (result.data) {
-                setData(result.data);
-                setLastUpdated(Date.now());
-                
-                // Save to specific cache key
-                localStorage.setItem(cacheKey, JSON.stringify({
-                    data: result.data,
-                    timestamp: Date.now()
-                }));
-            } else {
-                throw new Error(result.error || 'Failed to fetch data');
-            }
-        } catch (err) {
-            setError(err.message);
-        } finally {
-            setLoading(false);
-        }
-    }, [sheetName, cacheKey]);
-
-    // Initial Fetch
-    useEffect(() => {
-        fetchData();
-    }, [fetchData]);
-
-    // Close Enquiry Action
-    const closeEnquiry = async (phone) => {
-        try {
-            const response = await fetch(API_URL, {
-                method: 'POST',
-                body: JSON.stringify({ action: 'closeEnquiry', phone: phone, sheet: sheetName })
-            });
-            const result = await response.json();
-            
-            if (result.success) {
-                // Remove from local state immediately
-                setData(current => current.filter(row => row.Phone !== phone));
-                
-                // Invalidate specific cache so next fetch is fresh
-                localStorage.removeItem(cacheKey); 
-                
-                return { success: true, message: result.status };
-            } else {
-                throw new Error(result.error || "Failed to close");
-            }
-        } catch (err) {
-            return { success: false, message: err.message };
-        }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
     };
+  }, []);
 
-    return { data, loading, error, lastUpdated, refresh: () => fetchData(true), closeEnquiry };
+  const fetchData = useCallback(async () => {
+    const token = localStorage.getItem('token');
+    if (!token) {
+      if (mountedRef.current) {
+        setLoading(false);
+        setError('Authentication required');
+      }
+      return;
+    }
+
+    try {
+      const response = await fetch(`/api/enquiries?type=${encodeURIComponent(type)}`, {
+        headers: { Authorization: token },
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      const json = await response.json();
+      if (!mountedRef.current) return;
+
+      const list = Array.isArray(json.enquiries) ? json.enquiries : [];
+      setData(list);
+      setMeta({
+        total: json.total ?? list.length,
+        todayIST: json.todayIST || null,
+        source: json.source || 'shivanshauto-mongodb',
+      });
+      setLastUpdated(new Date());
+      setError(null);
+    } catch (err) {
+      console.error('Failed to fetch enquiries:', err);
+      if (mountedRef.current) {
+        setError(err.message);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [type]);
+
+  const depsKey = JSON.stringify(dependencies);
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      if (!active) return;
+      await fetchData();
+    };
+    load();
+    return () => {
+      active = false;
+    };
+  }, [fetchData, depsKey]);
+
+  const updateEnquiryStatus = async (idOrPhone, status = 'Closed', remark = '', nextFollowupDate = null) => {
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`/api/enquiries/${encodeURIComponent(idOrPhone)}/status`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: token,
+        },
+        body: JSON.stringify({ status, remark, nextFollowupDate }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || 'Failed to update enquiry status');
+      }
+      setData((prev) => {
+        if (type === 'Enquiries' && status !== 'Open') {
+          return prev.filter((item) => item.id !== idOrPhone && item.Phone !== idOrPhone);
+        }
+        if ((type === 'Closed' || type === 'closed_enquiries') && status === 'Open') {
+          return prev.filter((item) => item.id !== idOrPhone && item.Phone !== idOrPhone);
+        }
+        return prev;
+      });
+      await fetchData();
+      return { success: true, message: result.message };
+    } catch (err) {
+      console.error('Update enquiry status failed:', err);
+      return { success: false, message: err.message };
+    }
+  };
+
+  const closeEnquiry = async (idOrPhone, status = 'Closed', remark = '') => {
+    return updateEnquiryStatus(idOrPhone, status, remark);
+  };
+
+  const addFollowup = async (enquiryId, { remark, nextFollowupDate, outcomeType }) => {
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`/api/enquiries/${encodeURIComponent(enquiryId)}/followups`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: token,
+        },
+        body: JSON.stringify({ remark, nextFollowupDate, outcomeType }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || 'Failed to add follow-up');
+      }
+      await fetchData();
+      return { success: true, data: result };
+    } catch (err) {
+      console.error('Add follow-up failed:', err);
+      return { success: false, message: err.message };
+    }
+  };
+
+  return {
+    data,
+    loading,
+    error,
+    lastUpdated,
+    meta,
+    refresh: () => {
+      setLoading(true);
+      return fetchData();
+    },
+    updateEnquiryStatus,
+    closeEnquiry,
+    addFollowup,
+  };
 };

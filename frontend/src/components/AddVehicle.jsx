@@ -16,52 +16,63 @@ const AddVehicle = ({ theme: t }) => {
     // Form States
     const [regInput, setRegInput] = useState('');
     const [permitInput, setPermitInput] = useState('');
-    const [permitDate, setPermitDate] = useState('');
 
     // --- FETCH REAL DATA ---
-    const fetchQueue = async () => {
-        setLoading(true);
-        try {
-            const token = localStorage.getItem('token');
-            const res = await fetch('/api/agreements/registration-queue', {
-                headers: { 'Authorization': token }
-            });
-            if (res.ok) {
-                const data = await res.json();
-                // Map backend fields to frontend names
-                const mapped = data.map(agg => ({
-                    id: agg._id,
-                    agreementId: agg.agreementId,
-                    customer: agg.customerId?.personal?.name || 'Unknown',
-                    model: agg.model?.name || 'N/A',
-                    date: new Date(agg.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
-                    vehicleNo: agg.registrationNo || null,
-                    permitNo: agg.permitNo || null,
-                    chassis: agg.chassis || 'N/A'
-                }));
-                setVehicles(mapped);
-            }
-        } catch (error) {
-            console.error('Error fetching queue:', error);
-        } finally {
-            setLoading(false);
-        }
+    const loadQueueData = async () => {
+        const token = localStorage.getItem('token');
+        const res = await fetch('/api/agreements/registration-queue', {
+            headers: { 'Authorization': token }
+        });
+        if (!res.ok) return [];
+        const data = await res.json();
+        return data.map(agg => {
+            const p = agg.customerId?.personal || {};
+            const fullName = [p.firstName, p.lastName].filter(Boolean).join(' ').trim()
+                || agg.customerName
+                || p.name
+                || agg.customerId?.generatedId
+                || 'Unknown';
+            return {
+                id: agg._id,
+                agreementId: agg.agreementId || '',
+                customer: fullName,
+                customerPhone: agg.customerPhone || p.phone || '',
+                model: agg.model?.name || agg.challanModel || 'N/A',
+                brand: agg.agreementType || 'EV',
+                date: new Date(agg.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
+                vehicleNo: agg.registrationNo || null,
+                permitNo: agg.permitNo || null,
+                chassis: agg.chassis || 'N/A'
+            };
+        });
     };
 
     useEffect(() => {
-        fetchQueue();
+        let active = true;
+        const init = async () => {
+            try {
+                const mapped = await loadQueueData();
+                if (active) setVehicles(mapped);
+            } catch (error) {
+                console.error('Error fetching queue:', error);
+            } finally {
+                if (active) setLoading(false);
+            }
+        };
+        init();
+        return () => { active = false; };
     }, []);
-
-    // --- THEME HELPERS ---
-    const themeColor = t.text.split('-')[1]; 
-    const activeBorder = `border-${themeColor}-500`;
-    const activeRing = `focus:ring-${themeColor}-500`;
 
     // --- FILTER LOGIC ---
     const filteredVehicles = useMemo(() => {
+        const q = searchTerm.toLowerCase();
         return vehicles.filter(v => {
-            const matchesSearch = v.customer.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                                  v.model.toLowerCase().includes(searchTerm.toLowerCase());
+            const matchesSearch =
+                v.customer.toLowerCase().includes(q) ||
+                v.model.toLowerCase().includes(q) ||
+                String(v.agreementId || '').toLowerCase().includes(q) ||
+                String(v.chassis || '').toLowerCase().includes(q) ||
+                String(v.vehicleNo || '').toLowerCase().includes(q);
             
             if (!matchesSearch) return false;
 
@@ -76,7 +87,6 @@ const AddVehicle = ({ theme: t }) => {
         setSelectedVehicle(v);
         setRegInput(v.vehicleNo || '');
         setPermitInput(v.permitNo || '');
-        setPermitDate('');
     };
 
     const handleSaveReg = async () => {
@@ -201,18 +211,24 @@ const AddVehicle = ({ theme: t }) => {
                                     : 'bg-white border-transparent hover:border-slate-200 hover:shadow-sm'
                                 }`}
                             >
-                                <div className="flex justify-between items-start mb-2">
-                                    <div className="flex items-center gap-2">
-                                        <div className={`w-1.5 h-1.5 rounded-full ${getStatusColor(vehicle)}`}></div>
-                                        <span className="text-xs font-bold text-slate-900">{vehicle.customer}</span>
+                                <div className="flex justify-between items-start gap-2 mb-2">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                        <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${getStatusColor(vehicle)}`}></div>
+                                        <span className="text-xs font-bold text-slate-900 truncate">{vehicle.customer}</span>
                                     </div>
-                                    <span className="text-[9px] font-mono font-medium text-slate-400">{vehicle.id}</span>
-                                </div>
-                                
-                                <div className="flex items-center justify-between">
-                                    <span className="text-[10px] text-slate-500 font-medium bg-slate-50 px-2 py-1 rounded-lg border border-slate-100">
-                                        {vehicle.model}
+                                    <span className="text-[10px] font-mono font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded shrink-0">
+                                        #{vehicle.agreementId || vehicle.id.slice(-6)}
                                     </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2 mt-1">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="text-[10px] text-slate-600 font-semibold bg-slate-50 px-2 py-0.5 rounded-lg border border-slate-100 truncate">
+                                            {vehicle.model}
+                                        </span>
+                                        <span className="text-[9px] font-mono text-slate-400 shrink-0">
+                                            {vehicle.vehicleNo || (vehicle.chassis !== 'N/A' ? `..${vehicle.chassis.slice(-6)}` : vehicle.date)}
+                                        </span>
+                                    </div>
                                     
                                     {/* Mini Status Icons */}
                                     <div className="flex gap-1">
@@ -248,8 +264,16 @@ const AddVehicle = ({ theme: t }) => {
                                 </div>
                                 <div>
                                     <h1 className="text-xl font-black text-slate-900 tracking-tight">{selectedVehicle.customer}</h1>
-                                    <div className="flex items-center gap-3 mt-1">
-                                        <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">{selectedVehicle.model}</span>
+                                    <div className="flex flex-wrap items-center gap-2.5 mt-1">
+                                        <span className="text-xs font-bold text-slate-600 uppercase tracking-wide">{selectedVehicle.model}</span>
+                                        <span className="w-1 h-1 bg-slate-300 rounded-full"></span>
+                                        <span className="text-xs font-mono font-semibold text-slate-500">Ag #{selectedVehicle.agreementId || selectedVehicle.id.slice(-6)}</span>
+                                        {selectedVehicle.chassis && selectedVehicle.chassis !== 'N/A' && (
+                                            <>
+                                                <span className="w-1 h-1 bg-slate-300 rounded-full"></span>
+                                                <span className="text-xs font-mono text-slate-500">Chassis: {selectedVehicle.chassis}</span>
+                                            </>
+                                        )}
                                         <span className="w-1 h-1 bg-slate-300 rounded-full"></span>
                                         <span className="text-xs text-slate-400 font-mono">{selectedVehicle.date}</span>
                                     </div>

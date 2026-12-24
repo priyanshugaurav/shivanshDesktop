@@ -323,25 +323,46 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                         </span>
                     </div>
 
-                    {/* Brand Switcher: EV (Rajhans) vs Bajaj */}
-                    <div className="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-xl mb-3">
+                    {/* Distinct Brand Selector: Rajhans (EV Physical Stock) vs Bajaj Auto (Catalog Names Only) */}
+                    <div className="space-y-2 mb-3">
                         <button
                             type="button"
                             onClick={() => handleSwitchCatalogTab('EV')}
-                            className={`py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                                catalogTab === 'EV' ? `${t.primary} text-white shadow-2xs` : 'text-slate-600 hover:text-slate-900'
+                            className={`w-full px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between ${
+                                catalogTab === 'EV'
+                                    ? `${t.primary} text-white border-transparent shadow-sm`
+                                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                             }`}
                         >
-                            EV (Rajhans)
+                            <div>
+                                <span className="block text-[11px] font-black uppercase tracking-wider">Rajhans (EV) Stock</span>
+                                <span className={`block text-[9px] font-semibold ${catalogTab === 'EV' ? 'text-white/80' : 'text-slate-400'}`}>
+                                    Chassis-level inventory
+                                </span>
+                            </div>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${catalogTab === 'EV' ? 'bg-white/20 text-white' : 'bg-white border border-slate-200 text-slate-700'}`}>
+                                {totalEvLeft}
+                            </span>
                         </button>
+
                         <button
                             type="button"
                             onClick={() => handleSwitchCatalogTab('BAJAJ')}
-                            className={`py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                                catalogTab === 'BAJAJ' ? `${t.primary} text-white shadow-2xs` : 'text-slate-600 hover:text-slate-900'
+                            className={`w-full px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between ${
+                                catalogTab === 'BAJAJ'
+                                    ? 'bg-indigo-600 text-white border-transparent shadow-sm'
+                                    : 'bg-indigo-50/50 text-indigo-800 border-indigo-200/80 hover:bg-indigo-50'
                             }`}
                         >
-                            Bajaj Models
+                            <div>
+                                <span className="block text-[11px] font-black uppercase tracking-wider">Bajaj Auto · Models Only</span>
+                                <span className={`block text-[9px] font-semibold ${catalogTab === 'BAJAJ' ? 'text-indigo-100' : 'text-indigo-500'}`}>
+                                    Company catalog (No chassis stock)
+                                </span>
+                            </div>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${catalogTab === 'BAJAJ' ? 'bg-white/20 text-white' : 'bg-white border border-indigo-200 text-indigo-700'}`}>
+                                {bajajModels.length}
+                            </span>
                         </button>
                     </div>
 
