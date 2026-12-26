@@ -22,6 +22,8 @@ const TechnicalStockDashboard = ({ theme: t }) => {
     const [loading, setLoading] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
 
+    const [syncingStock, setSyncingStock] = useState(false);
+
     // New Model Input State
     const [newModel, setNewModel] = useState({ name: '', type: 'E-Rickshaw' });
     const [bajajModelInput, setBajajModelInput] = useState('');
@@ -246,6 +248,23 @@ const TechnicalStockDashboard = ({ theme: t }) => {
         } catch (err) {
             console.error(err);
             alert("Failed to delete stock");
+        }
+    };
+
+    const handleSyncWithChallans = async () => {
+        setSyncingStock(true);
+        try {
+            const res = await axios.post(`${API_URL}/challan/sync-stock`, {}, getAuthHeader());
+            alert(res.data?.message || 'Stock synced with sales challans.');
+            await fetchModels('EV');
+            if (selectedModel?._id) {
+                await fetchStocks(selectedModel._id);
+            }
+        } catch (err) {
+            console.error('Sync Error', err);
+            alert(err.response?.data?.message || 'Failed to sync sold stock');
+        } finally {
+            setSyncingStock(false);
         }
     };
 
@@ -496,6 +515,16 @@ const TechnicalStockDashboard = ({ theme: t }) => {
                     </div>
                     
                     <div className="flex gap-3">
+                        {catalogTab === 'EV' && (
+                            <button
+                                onClick={handleSyncWithChallans}
+                                disabled={syncingStock}
+                                className="h-9 px-3.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-bold uppercase tracking-wider hover:bg-indigo-100 transition-all flex items-center gap-1.5 disabled:opacity-50"
+                                title="Match sold challans (including last-2-digit typos) and subtract from stock"
+                            >
+                                <RefreshCw size={14} className={syncingStock ? 'animate-spin' : ''} /> {syncingStock ? 'Syncing...' : 'Sync Sales'}
+                            </button>
+                        )}
                         <button 
                             onClick={handleExportAllStocks}
                             className="h-9 px-4 bg-emerald-50 text-emerald-600 border border-emerald-200 rounded-lg text-xs font-bold uppercase tracking-widest hover:bg-emerald-100 hover:text-emerald-700 transition-all flex items-center gap-2"

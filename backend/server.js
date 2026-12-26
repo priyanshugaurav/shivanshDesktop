@@ -145,6 +145,8 @@ const ChallanSchema = new mongoose.Schema({
     pan: String,
   },
   checklist: [String],
+  deductedStockId: { type: mongoose.Schema.Types.ObjectId, ref: 'VehicleStock', default: null },
+  deductedMatchType: { type: String, default: '' },
   createdAt: { type: Date, default: Date.now }
 });
 const Challan = mongoose.models.Challan || mongoose.model('Challan', ChallanSchema);
@@ -1565,9 +1567,161 @@ app.post('/api/customers', verifyToken, async (req, res) => {
 
 // --- Challan Routes ---
 
+// --- Shared Smart EV Stock Matching & Deduction Helpers ---
+const normalizeSerialCode = (val) => String(val || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+const ocrNormalizeSerial = (val) => normalizeSerialCode(val).replace(/I/g, '1').replace(/O/g, '0');
+const countTrailingMatch = (a, b) => {
+  let i = a.length - 1;
+  let j = b.length - 1;
+  let count = 0;
+  while (i >= 0 && j >= 0 && a[i] === b[j]) {
+    count += 1;
+    i -= 1;
+    j -= 1;
+  }
+  return count;
+};
+const editDistance = (a, b) => {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i += 1) dp[i][0] = i;
+  for (let j = 0; j <= n; j += 1) dp[0][j] = j;
+  for (let i = 1; i <= m; i += 1) {
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[m][n];
+};
+
+const findMatchingEvStockForChallan = async ({ stockId = null, details = {}, engine = {}, allowedStatuses = ['Available', 'Sold'], fuzzyAllowedStatuses = allowedStatuses }) => {
+  const makeUpper = String(details?.make || '').trim().toUpperCase();
+  const modelUpper = String(details?.model || '').trim().toUpperCase();
+  const cleanFrame = normalizeSerialCode(engine?.frameNo);
+  const cleanMotor = normalizeSerialCode(engine?.motorNo);
+
+  const models = await VehicleModel.find().lean();
+  const evModelNames = new Set();
+  const bajajModelNames = new Set();
+  for (const m of models) {
+    const nameU = String(m.name || '').trim().toUpperCase();
+    if (resolveModelBrand(m) === 'BAJAJ') bajajModelNames.add(nameU);
+    else evModelNames.add(nameU);
+  }
+
+  // Never deduct EV physical stock for Bajaj challans
+  if (makeUpper.includes('BAJAJ')) {
+    return { skipped: true, reason: 'BAJAJ_MAKE' };
+  }
+  if (!makeUpper.includes('RAJHANS') && modelUpper && bajajModelNames.has(modelUpper) && !evModelNames.has(modelUpper)) {
+    return { skipped: true, reason: 'BAJAJ_MODEL' };
+  }
+  if (!stockId && cleanFrame.startsWith('MD2') && !makeUpper.includes('RAJHANS')) {
+    return { skipped: true, reason: 'BAJAJ_CHASSIS' };
+  }
+
+  const queryStatuses = [...new Set([...allowedStatuses, ...fuzzyAllowedStatuses])];
+  const stocks = await VehicleStock.find({ status: { $in: queryStatuses } }).populate('modelId').lean();
+  const evStocksPrimary = stocks.filter((s) => resolveModelBrand(s.modelId) !== 'BAJAJ' && allowedStatuses.includes(s.status));
+  const evStocksFuzzy = stocks.filter((s) => resolveModelBrand(s.modelId) !== 'BAJAJ' && fuzzyAllowedStatuses.includes(s.status));
+  if (evStocksPrimary.length === 0 && evStocksFuzzy.length === 0) return { stock: null, matchType: 'none' };
+
+  // Priority 0: Explicit stockId from UI dropdown
+  if (stockId) {
+    const byId = evStocksPrimary.find((s) => String(s._id) === String(stockId));
+    if (byId) return { stock: byId, matchType: 'stockId' };
+  }
+
+  const frameValid = cleanFrame.length >= 2 && !['NA', 'NAN', 'NONE', 'NULL'].includes(cleanFrame);
+  const motorValid = cleanMotor.length >= 5 && !['NA', 'NAN', 'NONE', 'NULL'].includes(cleanMotor);
+  if (!frameValid && !motorValid) {
+    return { stock: null, matchType: 'none' };
+  }
+
+  // Priority 1: Exact normalized chassis match
+  if (frameValid) {
+    const exact = evStocksPrimary.find((s) => normalizeSerialCode(s.chassisNo) === cleanFrame);
+    if (exact) return { stock: exact, matchType: 'exact' };
+
+    // Priority 2: OCR-exact match (handles I/1, O/0 typos)
+    const ocrTarget = ocrNormalizeSerial(cleanFrame);
+    const ocrExact = evStocksPrimary.find((s) => ocrNormalizeSerial(s.chassisNo) === ocrTarget);
+    if (ocrExact) return { stock: ocrExact, matchType: 'ocr_exact' };
+  }
+
+  // Priority 3: Motor No exact match
+  if (motorValid) {
+    const ocrMotor = ocrNormalizeSerial(cleanMotor);
+    const motorMatch = evStocksPrimary.find((s) => {
+      const sm = normalizeSerialCode(s.motorNo);
+      return sm && (sm === cleanMotor || ocrNormalizeSerial(sm) === ocrMotor);
+    });
+    if (motorMatch) return { stock: motorMatch, matchType: 'motor' };
+  }
+
+  // Priority 4: Fuzzy typo & Last-2-digit match (safe across EV models)
+  if (!frameValid) return { stock: null, matchType: 'none' };
+
+  const ocrTarget = ocrNormalizeSerial(cleanFrame);
+  const normModelUpper = normalizeSerialCode(modelUpper);
+  const scored = [];
+
+  for (const s of evStocksFuzzy) {
+    const sFrame = normalizeSerialCode(s.chassisNo);
+    const sOcr = ocrNormalizeSerial(sFrame);
+    if (sFrame.length < 2) continue;
+
+    const sModelNorm = normalizeSerialCode(s.modelId?.name);
+    const sameModel = !normModelUpper || sModelNorm === normModelUpper;
+
+    const rawSuffix = countTrailingMatch(sFrame, cleanFrame);
+    const ocrSuffix = countTrailingMatch(sOcr, ocrTarget);
+    const exactLast2 = sFrame.slice(-2) === cleanFrame.slice(-2);
+    const ocrLast2 = sOcr.slice(-2) === ocrTarget.slice(-2);
+    if (!exactLast2 && !ocrLast2) continue;
+
+    const dist = sOcr.length >= 6 && ocrTarget.length >= 6 ? editDistance(sOcr, ocrTarget) : 0;
+
+    // Safety guard so different EV models don't collide on an accidental 2-digit match
+    const qualifies =
+      (sameModel && (exactLast2 || ocrSuffix >= 3)) ||
+      ocrSuffix >= 5 ||
+      (!normModelUpper && (exactLast2 || ocrLast2));
+
+    if (!qualifies) continue;
+
+    const score =
+      (sameModel ? 2000 : 0) +
+      (exactLast2 ? 600 : 200) +
+      ocrSuffix * 40 +
+      rawSuffix * 10 +
+      (s.status === 'Available' ? 5 : 0) -
+      dist * 15;
+
+    scored.push({ stock: s, score, sameModel, ocrSuffix, exactLast2, dist });
+  }
+
+  if (scored.length === 0) return { stock: null, matchType: 'none' };
+
+  scored.sort((a, b) => b.score - a.score);
+  const best = scored[0];
+  const second = scored[1];
+
+  // If ambiguous identical suffix scores within the same model, skip instead of guessing
+  if (second && best.sameModel === second.sameModel && best.ocrSuffix === second.ocrSuffix && Math.abs(best.score - second.score) <= 5) {
+    return { stock: null, matchType: 'ambiguous' };
+  }
+
+  return { stock: best.stock, matchType: `last2_suffix(${best.ocrSuffix})` };
+};
+
 app.post('/api/challan', verifyToken, async (req, res) => {
   try {
-    const { customerId, details, registration, engine, ids, checklist } = req.body;
+    const { customerId, details, registration, engine, ids, checklist, stockId } = req.body;
 
     // Auto-generate Challan No
     const lastChallan = await Challan.findOne().sort({ createdAt: -1 });
@@ -1594,20 +1748,60 @@ app.post('/api/challan', verifyToken, async (req, res) => {
       checklist
     });
 
-    // Deduct stock - aggressively clean chassis number
-    if (engine && engine.frameNo) {
-      const normalizedFrameNo = engine.frameNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-      console.log(`[CHALLAN CREATE] Looking for chassis: "${normalizedFrameNo}"`);
-      const stockResult = await VehicleStock.findOneAndUpdate(
-        { chassisNo: normalizedFrameNo },
-        { status: 'Sold' },
-        { new: true }
-      );
-      console.log(`[CHALLAN CREATE] Stock update result:`, stockResult ? `Found & marked Sold (${stockResult._id})` : 'NOT FOUND in stock');
+    // Deduct stock (supports stockId, exact chassis, OCR-exact, motorNo, or last-2-digit fuzzy EV match)
+    let stockSync = { deducted: false, reason: 'no_match' };
+    try {
+      const matchRes = await findMatchingEvStockForChallan({
+        stockId,
+        details: finalDetails,
+        engine,
+        allowedStatuses: ['Available', 'Sold'],
+        fuzzyAllowedStatuses: ['Available']
+      });
+      if (matchRes.skipped) {
+        stockSync = { deducted: false, reason: matchRes.reason };
+      } else if (matchRes.stock) {
+        if (matchRes.stock.status === 'Available') {
+          const updatedStock = await VehicleStock.findOneAndUpdate(
+            { _id: matchRes.stock._id, status: 'Available' },
+            { $set: { status: 'Sold' } },
+            { returnDocument: 'after' }
+          );
+          if (updatedStock) {
+            await Challan.findByIdAndUpdate(newChallan._id, {
+              $set: { deductedStockId: updatedStock._id, deductedMatchType: matchRes.matchType }
+            });
+            newChallan.deductedStockId = updatedStock._id;
+            newChallan.deductedMatchType = matchRes.matchType;
+            stockSync = {
+              deducted: true,
+              stockId: updatedStock._id,
+              chassisNo: updatedStock.chassisNo,
+              matchType: matchRes.matchType
+            };
+            console.log(`[CHALLAN CREATE] Stock marked Sold via ${matchRes.matchType}: ${updatedStock.chassisNo}`);
+          }
+        } else {
+          await Challan.findByIdAndUpdate(newChallan._id, {
+            $set: { deductedStockId: matchRes.stock._id, deductedMatchType: matchRes.matchType }
+          });
+          stockSync = {
+            deducted: false,
+            reason: 'already_sold',
+            stockId: matchRes.stock._id,
+            chassisNo: matchRes.stock.chassisNo,
+            matchType: matchRes.matchType
+          };
+        }
+      } else {
+        console.log(`[CHALLAN CREATE] No Available EV stock matched for frame="${engine?.frameNo || ''}"`);
+      }
+    } catch (syncErr) {
+      console.error('[CHALLAN CREATE] Stock deduction error:', syncErr);
     }
 
     await Customer.findByIdAndUpdate(customerId, { $set: { 'pipeline.challan': true } });
-    res.status(201).json(newChallan);
+    res.status(201).json({ ...newChallan.toObject(), stockSync });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -1626,62 +1820,133 @@ app.get('/api/challan/:customerId', verifyToken, async (req, res) => {
 app.put('/api/challan/:id', verifyToken, async (req, res) => {
   try {
     const oldChallan = await Challan.findById(req.params.id);
+    if (!oldChallan) return res.status(404).json({ message: 'Challan not found' });
+
+    const { stockId, ...updateBody } = req.body;
     const updatedChallan = await Challan.findByIdAndUpdate(
       req.params.id,
-      { $set: req.body },
-      { new: true }
+      { $set: updateBody },
+      { returnDocument: 'after' }
     );
 
-    // Stock Sync Logic - ALWAYS run to ensure chassis is marked Sold
-    if (req.body.engine && req.body.engine.frameNo) {
-      const newFrame = req.body.engine.frameNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-      const oldFrame = (oldChallan?.engine?.frameNo || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    let stockSync = { deducted: false, reason: 'unchanged' };
+    try {
+      const nextDetails = updatedChallan.details || {};
+      const nextEngine = updatedChallan.engine || {};
+      const newMatch = await findMatchingEvStockForChallan({
+        stockId,
+        details: nextDetails,
+        engine: nextEngine,
+        allowedStatuses: ['Available', 'Sold']
+      });
 
-      console.log(`[CHALLAN UPDATE] Old frame: "${oldFrame}", New frame: "${newFrame}"`);
+      const oldStockIdStr = oldChallan.deductedStockId ? String(oldChallan.deductedStockId) : null;
+      const newStockIdStr = newMatch?.stock?._id ? String(newMatch.stock._id) : null;
 
-      // If chassis changed, release old one
-      if (oldFrame && oldFrame !== newFrame) {
-        await VehicleStock.findOneAndUpdate({ chassisNo: oldFrame }, { status: 'Available' });
-        console.log(`[CHALLAN UPDATE] Released old chassis: ${oldFrame}`);
+      // Release previously deducted stock if switching to a different vehicle unit (or Bajaj)
+      if (oldStockIdStr && oldStockIdStr !== newStockIdStr) {
+        await VehicleStock.findByIdAndUpdate(oldStockIdStr, { $set: { status: 'Available' } });
+      } else if (!oldStockIdStr && oldChallan.engine?.frameNo) {
+        const oldFrameNorm = normalizeSerialCode(oldChallan.engine.frameNo);
+        const newFrameNorm = normalizeSerialCode(nextEngine.frameNo);
+        if (oldFrameNorm && oldFrameNorm !== newFrameNorm) {
+          await VehicleStock.findOneAndUpdate({ chassisNo: oldFrameNorm }, { $set: { status: 'Available' } });
+        }
       }
 
-      // ALWAYS mark current chassis as Sold
-      if (newFrame) {
-        const stockResult = await VehicleStock.findOneAndUpdate(
-          { chassisNo: newFrame },
-          { status: 'Sold' },
-          { new: true }
+      if (newMatch?.stock) {
+        const updatedStock = await VehicleStock.findByIdAndUpdate(
+          newMatch.stock._id,
+          { $set: { status: 'Sold' } },
+          { returnDocument: 'after' }
         );
-        console.log(`[CHALLAN UPDATE] Mark Sold result:`, stockResult ? `Done (${stockResult._id})` : 'NOT FOUND in stock');
+        await Challan.findByIdAndUpdate(updatedChallan._id, {
+          $set: { deductedStockId: newMatch.stock._id, deductedMatchType: newMatch.matchType }
+        });
+        stockSync = {
+          deducted: true,
+          stockId: newMatch.stock._id,
+          chassisNo: updatedStock?.chassisNo || newMatch.stock.chassisNo,
+          matchType: newMatch.matchType
+        };
+      } else if (newMatch?.skipped) {
+        await Challan.findByIdAndUpdate(updatedChallan._id, {
+          $set: { deductedStockId: null, deductedMatchType: '' }
+        });
+        stockSync = { deducted: false, reason: newMatch.reason };
       }
+    } catch (syncErr) {
+      console.error('[CHALLAN UPDATE] Stock sync error:', syncErr);
     }
 
-    res.json(updatedChallan);
+    res.json({ ...updatedChallan.toObject(), stockSync });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 });
 
-// --- Bulk Stock Sync (Fix existing challans) ---
+// --- Bulk Stock Sync (Fix existing EV challans including typo & last-2-digit matches) ---
 app.post('/api/challan/sync-stock', verifyToken, async (req, res) => {
   try {
-    const allChallans = await Challan.find({ 'engine.frameNo': { $exists: true, $ne: '' } });
-    let matched = 0, notFound = 0;
+    const allChallans = await Challan.find().sort({ createdAt: -1 }).lean();
+    const updatedUnits = [];
+    let alreadySynced = 0;
+    let skippedBajaj = 0;
+    let unmatched = 0;
 
     for (const challan of allChallans) {
-      const frame = (challan.engine?.frameNo || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-      if (!frame) continue;
+      const matchRes = await findMatchingEvStockForChallan({
+        stockId: challan.deductedStockId,
+        details: challan.details,
+        engine: challan.engine,
+        allowedStatuses: ['Available', 'Sold'],
+        fuzzyAllowedStatuses: ['Available', 'Sold']
+      });
 
-      const result = await VehicleStock.findOneAndUpdate(
-        { chassisNo: frame },
-        { status: 'Sold' },
-        { new: true }
-      );
-      if (result) { matched++; } else { notFound++; }
+      if (matchRes.skipped) {
+        skippedBajaj += 1;
+        continue;
+      }
+
+      if (matchRes.stock) {
+        if (matchRes.stock.status === 'Available') {
+          const updatedStock = await VehicleStock.findOneAndUpdate(
+            { _id: matchRes.stock._id, status: 'Available' },
+            { $set: { status: 'Sold' } },
+            { returnDocument: 'after' }
+          );
+          if (updatedStock) {
+            await Challan.findByIdAndUpdate(challan._id, {
+              $set: { deductedStockId: updatedStock._id, deductedMatchType: matchRes.matchType }
+            });
+            updatedUnits.push({
+              challanNo: challan.details?.challanNo,
+              challanFrame: challan.engine?.frameNo,
+              stockChassis: updatedStock.chassisNo,
+              matchType: matchRes.matchType
+            });
+            continue;
+          }
+        }
+        alreadySynced += 1;
+        if (!challan.deductedStockId) {
+          await Challan.findByIdAndUpdate(challan._id, {
+            $set: { deductedStockId: matchRes.stock._id, deductedMatchType: matchRes.matchType }
+          });
+        }
+      } else {
+        unmatched += 1;
+      }
     }
 
-    console.log(`[SYNC] Processed ${allChallans.length} challans. Matched: ${matched}, Not in stock: ${notFound}`);
-    res.json({ message: `Sync complete. ${matched} units marked Sold. ${notFound} chassis not found in stock.`, matched, notFound });
+    res.json({
+      message: `Sync complete. ${updatedUnits.length} available unit(s) marked Sold (${alreadySynced} already synced, ${unmatched} unmatched).`,
+      matched: updatedUnits.length,
+      alreadySynced,
+      skippedBajaj,
+      unmatched,
+      updatedUnits
+    });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -1706,13 +1971,24 @@ const rollbackAgreementRecord = async (agreement) => {
 const rollbackChallanRecord = async (challan) => {
   if (!challan) return { stockRestored: false, agreementRolledBack: false };
   let stockRestored = false;
-  if (challan.engine?.frameNo) {
-    const cleanFrame = challan.engine.frameNo.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-    if (cleanFrame) {
-      const restored = await VehicleStock.findOneAndUpdate(
-        { chassisNo: cleanFrame },
-        { status: 'Available' },
-        { new: true }
+  if (challan.deductedStockId) {
+    const restoredById = await VehicleStock.findByIdAndUpdate(
+      challan.deductedStockId,
+      { $set: { status: 'Available' } },
+      { returnDocument: 'after' }
+    );
+    stockRestored = Boolean(restoredById);
+  } else if (challan.engine?.frameNo) {
+    const matchRes = await findMatchingEvStockForChallan({
+      details: challan.details,
+      engine: challan.engine,
+      allowedStatuses: ['Sold']
+    });
+    if (matchRes?.stock) {
+      const restored = await VehicleStock.findByIdAndUpdate(
+        matchRes.stock._id,
+        { $set: { status: 'Available' } },
+        { returnDocument: 'after' }
       );
       stockRestored = Boolean(restored);
     }

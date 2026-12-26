@@ -1776,12 +1776,19 @@ const ChallanForm = ({ theme, onBack, customer, onSuccess, onRollback, initialDa
       const token = localStorage.getItem('token');
       let url = `${API_URL}/challan`;
       let method = 'POST';
-      let payload = { ...formData, customerId: customer.originalId }; 
+      let payload = {
+        ...formData,
+        customerId: customer.originalId,
+        stockId: !isBajaj && selectedStockId ? selectedStockId : undefined
+      }; 
 
       if (isEditing) {
           url = `${API_URL}/challan/${initialData._id}`;
           method = 'PUT';
-          payload = formData;
+          payload = {
+            ...formData,
+            stockId: !isBajaj && selectedStockId ? selectedStockId : (initialData?.deductedStockId || undefined)
+          };
       }
 
       const res = await fetch(url, {
