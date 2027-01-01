@@ -45,7 +45,7 @@ const NAV_GROUPS = [
         icon: ShoppingBag,
         items: [
             { id: 'analytics', label: 'Sales Analytics', icon: BarChart2 },
-            { id: 'stock', label: 'Stock & Pricing', icon: Package },
+            { id: 'stock', label: 'Vehicle Pricing', icon: Package },
             { id: 'sales', label: 'Sales & Orders', icon: FileText },
             { id: 'dues', label: 'Dues & Collections', icon: CreditCard },
             { id: 'add_vehicle', label: 'Add Vehicle/Permit', icon: Truck },
