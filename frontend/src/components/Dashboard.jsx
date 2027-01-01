@@ -4,7 +4,8 @@ import {
     Home as HomeIcon, // Aliased to avoid conflict with Home component
     BarChart2, Settings, LogOut, Command,
     LifeBuoy, Bell, Search, Check, ChevronDown, Slash,
-    MessageSquare, CheckCircle, PieChart, FileText, Package, Users, CreditCard, Truck, BookOpen, Receipt
+    MessageSquare, CheckCircle, PieChart, FileText, Package, Users, CreditCard, Truck, BookOpen, Receipt,
+    ShoppingBag, Wallet, Wrench
 } from 'lucide-react';
 
 // --- COMPONENT IMPORTS ---
@@ -25,16 +26,121 @@ import SpareStock from './SpareStock';
 import SpareBilling from './SpareBilling';
 import SpareAnalytics from './SpareAnalytics';
 
+const TOP_NAV_ITEM = { id: 'home', label: 'Dashboard', icon: HomeIcon };
+
+const NAV_GROUPS = [
+    {
+        id: 'enquiries',
+        title: 'Enquiries',
+        icon: MessageSquare,
+        items: [
+            { id: 'enquiry', label: 'Enquiries', icon: MessageSquare },
+            { id: 'enquiry_stats', label: 'Enquiry Stats', icon: PieChart },
+            { id: 'closed_enquiry', label: 'Closed Enquiries', icon: CheckCircle },
+        ]
+    },
+    {
+        id: 'sales',
+        title: 'Sales',
+        icon: ShoppingBag,
+        items: [
+            { id: 'analytics', label: 'Sales Analytics', icon: BarChart2 },
+            { id: 'stock', label: 'Stock & Pricing', icon: Package },
+            { id: 'sales', label: 'Sales & Orders', icon: FileText },
+            { id: 'dues', label: 'Dues & Collections', icon: CreditCard },
+            { id: 'add_vehicle', label: 'Add Vehicle/Permit', icon: Truck },
+            { id: 'invoice', label: 'Invoice', icon: FileText },
+        ]
+    },
+    {
+        id: 'finance',
+        title: 'Finance & Accounts',
+        icon: Wallet,
+        items: [
+            { id: 'expenses', label: 'Expense Manager', icon: CreditCard },
+            { id: 'ledger', label: 'Ledger Book', icon: BookOpen },
+        ]
+    },
+    {
+        id: 'hr',
+        title: 'HR & Staff',
+        icon: Users,
+        items: [
+            { id: 'employees', label: 'Staff & Payroll', icon: Users },
+        ]
+    },
+    {
+        id: 'spares',
+        title: 'Spares',
+        icon: Wrench,
+        items: [
+            { id: 'spare_stock', label: 'Spare Stock', icon: Package },
+            { id: 'spare_billing', label: 'Spare Billing', icon: Receipt },
+            { id: 'spare_analytics', label: 'Spare Analytics', icon: BarChart2 },
+        ]
+    },
+    {
+        id: 'system',
+        title: 'System',
+        icon: Settings,
+        items: [
+            { id: 'settings', label: 'Settings', icon: Settings },
+        ]
+    }
+];
+
+const findGroupIdForTab = (tabId) => {
+    const group = NAV_GROUPS.find(g => g.items.some(item => item.id === tabId));
+    return group ? group.id : null;
+};
+
+const getInitialOpenGroups = (initialTab) => {
+    try {
+        const saved = localStorage.getItem('nexus_openNavGroups');
+        if (saved) {
+            const parsed = JSON.parse(saved);
+            if (Array.isArray(parsed)) {
+                const activeGroup = findGroupIdForTab(initialTab);
+                if (activeGroup && !parsed.includes(activeGroup)) {
+                    return [...parsed, activeGroup];
+                }
+                return parsed;
+            }
+        }
+    } catch {
+        // ignore invalid saved state
+    }
+    const defaults = ['enquiries', 'sales'];
+    const activeGroup = findGroupIdForTab(initialTab);
+    if (activeGroup && !defaults.includes(activeGroup)) {
+        defaults.push(activeGroup);
+    }
+    return defaults;
+};
+
 const Dashboard = () => {
     const { user, logout } = useAuth();
     const [activeTab, setActiveTabState] = useState(() => localStorage.getItem('nexus_activeTab') || 'home');
     const [visitedTabs, setVisitedTabs] = useState(() => [localStorage.getItem('nexus_activeTab') || 'home']);
+    const [openGroups, setOpenGroups] = useState(() => getInitialOpenGroups(localStorage.getItem('nexus_activeTab') || 'home'));
     const [sidebarSearch, setSidebarSearch] = useState('');
     const [isThemeMenuOpen, setIsThemeMenuOpen] = useState(false);
 
     const setActiveTab = useCallback((nextTab) => {
         setActiveTabState(nextTab);
         setVisitedTabs(prev => prev.includes(nextTab) ? prev : [...prev, nextTab]);
+        const parentGroupId = findGroupIdForTab(nextTab);
+        if (parentGroupId) {
+            setOpenGroups(prev => prev.includes(parentGroupId) ? prev : [...prev, parentGroupId]);
+        }
+    }, []);
+
+    const toggleGroup = useCallback((groupId) => {
+        setOpenGroups(prev =>
+            prev.includes(groupId)
+                ? prev.filter(id => id !== groupId)
+                : [...prev, groupId]
+        );
     }, []);
 
     // --- THEME STATE ---
@@ -48,6 +154,10 @@ const Dashboard = () => {
         localStorage.setItem('nexus_activeTab', activeTab);
     }, [activeTab]);
 
+    useEffect(() => {
+        localStorage.setItem('nexus_openNavGroups', JSON.stringify(openGroups));
+    }, [openGroups]);
+
     const themes = {
         emerald: { label: 'Growth', primary: 'bg-emerald-600', light: 'bg-emerald-50', text: 'text-emerald-700', border: 'border-emerald-200', ring: 'focus:ring-emerald-500/20' },
         blue: { label: 'Ocean', primary: 'bg-blue-600', light: 'bg-blue-50', text: 'text-blue-700', border: 'border-blue-200', ring: 'focus:ring-blue-500/20' },
@@ -60,56 +170,18 @@ const Dashboard = () => {
     const t = themes[currentTheme];
 
     // --- NAVIGATION DATA ---
-    const allNavGroups = useMemo(() => [
-        {
-            title: "Management",
-            items: [
-                { id: 'home', label: 'Home', icon: HomeIcon }, // Using aliased icon
-                { id: 'analytics', label: 'Sales Analytics', icon: BarChart2 },
-                { id: 'stock', label: 'Stock & Pricing', icon: Package },
-                { id: 'sales', label: 'Sales & Orders', icon: FileText },
-                { id: 'dues', label: 'Dues & Collections', icon: CreditCard },
-                { id: 'add_vehicle', label: 'Add Vehicle/Permit', icon: Truck },
-                { id: 'employees', label: 'Staff & Payroll', icon: Users },
-                { id: 'expenses', label: 'Expense Manager', icon: CreditCard },
-                { id: 'ledger', label: 'Ledger Book', icon: BookOpen },
-                { id: 'invoice', label: 'Invoice', icon: FileText },
-            ]
-        },
-        {
-            title: "Enquiries",
-            items: [
-                { id: 'enquiry', label: 'Enquiries', icon: MessageSquare },
-                { id: 'enquiry_stats', label: 'Enquiry Stats', icon: PieChart },
-                { id: 'closed_enquiry', label: 'Closed Enquiries', icon: CheckCircle },
-            ]
-        },
-        {
-            title: "Spares",
-            items: [
-                { id: 'spare_stock', label: 'Spare Stock', icon: Package },
-                { id: 'spare_billing', label: 'Spare Billing', icon: Receipt },
-                { id: 'spare_analytics', label: 'Spare Analytics', icon: BarChart2 },
-            ]
-        },
-        {
-            title: "System",
-            items: [
-                { id: 'settings', label: 'Settings', icon: Settings },
-                // { id: 'support', label: 'Support', icon: LifeBuoy },
-            ]
-        }
-    ], []);
+    const showTopItem = !sidebarSearch || TOP_NAV_ITEM.label.toLowerCase().includes(sidebarSearch.toLowerCase()) || 'home'.includes(sidebarSearch.toLowerCase());
 
     const filteredNavGroups = useMemo(() => {
-        if (!sidebarSearch) return allNavGroups;
-        return allNavGroups.map(group => ({
+        if (!sidebarSearch) return NAV_GROUPS;
+        const q = sidebarSearch.toLowerCase();
+        return NAV_GROUPS.map(group => ({
             ...group,
-            items: group.items.filter(item =>
-                item.label.toLowerCase().includes(sidebarSearch.toLowerCase())
-            )
+            items: group.title.toLowerCase().includes(q)
+                ? group.items
+                : group.items.filter(item => item.label.toLowerCase().includes(q))
         })).filter(group => group.items.length > 0);
-    }, [allNavGroups, sidebarSearch]);
+    }, [sidebarSearch]);
 
     // --- CONTENT RENDERING HELPER ---
     const renderContent = () => {
@@ -154,7 +226,7 @@ const Dashboard = () => {
     return (
         <div className="flex h-screen w-full bg-[#F3F4F6] font-sans text-sm text-slate-800 overflow-hidden selection:bg-gray-200">
             {/* SIDEBAR */}
-            <aside className="w-[220px] bg-white border-r border-gray-200 flex flex-col shrink-0 z-30 transition-all duration-300 shadow-sm">
+            <aside className="w-[232px] bg-white border-r border-gray-200 flex flex-col shrink-0 z-30 transition-all duration-300 shadow-sm">
                 <div className="h-12 flex items-center px-4 border-b border-gray-100">
                     <div className={`h-6 w-6 rounded-lg flex items-center justify-center text-white shadow-sm ${t.primary} mr-2.5`}>
                         <Command className="h-3.5 w-3.5" />
@@ -175,36 +247,92 @@ const Dashboard = () => {
                     </div>
                 </div>
 
-                <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-5 custom-scrollbar">
-                    {filteredNavGroups.map((group, groupIdx) => (
-                        <div key={groupIdx} className="animate-in fade-in duration-300">
-                            <h3 className="px-2 text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1 opacity-80">
-                                {group.title}
-                            </h3>
-                            <div className="space-y-0.5">
-                                {group.items.map((item) => {
-                                    const Icon = item.icon;
-                                    const isActive = activeTab === item.id;
-                                    return (
-                                        <button
-                                            key={item.id}
-                                            onClick={() => setActiveTab(item.id)}
-                                            className={`
-                                                w-full flex items-center justify-between px-2.5 py-1.5 text-[13px] font-medium rounded-lg transition-all duration-150 group relative
-                                                ${isActive ? `${t.light} ${t.text}` : 'text-slate-500 hover:bg-gray-50 hover:text-slate-900'}
-                                            `}
-                                        >
-                                            <div className="flex items-center gap-2.5 relative z-10">
-                                                <Icon className={`h-4 w-4 transition-colors ${isActive ? t.text : 'text-gray-400 group-hover:text-slate-600'}`} />
-                                                <span>{item.label}</span>
-                                            </div>
-                                            {isActive && <div className={`w-1 h-4 rounded-full ${t.primary}`} />}
-                                        </button>
-                                    );
-                                })}
+                <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-1.5 custom-scrollbar">
+                    {/* Top Standalone Dashboard (Home) */}
+                    {showTopItem && (() => {
+                        const TopIcon = TOP_NAV_ITEM.icon;
+                        const isHomeActive = activeTab === TOP_NAV_ITEM.id;
+                        return (
+                            <div className="pb-2 mb-2 border-b border-gray-100">
+                                <button
+                                    onClick={() => setActiveTab(TOP_NAV_ITEM.id)}
+                                    className={`
+                                        w-full flex items-center justify-between px-2.5 py-2 text-[13px] font-semibold rounded-lg transition-all duration-150 group
+                                        ${isHomeActive ? `${t.light} ${t.text}` : 'text-slate-700 hover:bg-gray-50 hover:text-slate-900'}
+                                    `}
+                                >
+                                    <div className="flex items-center gap-2.5">
+                                        <TopIcon className={`h-4 w-4 transition-colors ${isHomeActive ? t.text : 'text-gray-400 group-hover:text-slate-600'}`} />
+                                        <span>{TOP_NAV_ITEM.label}</span>
+                                    </div>
+                                    {isHomeActive && <div className={`w-1 h-4 rounded-full ${t.primary}`} />}
+                                </button>
                             </div>
-                        </div>
-                    ))}
+                        );
+                    })()}
+
+                    {/* Categorized Accordion Sections */}
+                    {filteredNavGroups.map((group) => {
+                        const GroupIcon = group.icon;
+                        const isOpen = sidebarSearch ? true : openGroups.includes(group.id);
+                        const hasActiveChild = group.items.some(item => item.id === activeTab);
+
+                        return (
+                            <div key={group.id} className="rounded-lg">
+                                <button
+                                    type="button"
+                                    onClick={() => toggleGroup(group.id)}
+                                    aria-expanded={isOpen}
+                                    className={`
+                                        w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[12px] font-semibold transition-colors duration-150 group cursor-pointer
+                                        ${hasActiveChild && !isOpen ? `${t.light} ${t.text}` : 'text-slate-600 hover:bg-gray-50 hover:text-slate-900'}
+                                    `}
+                                >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                        <GroupIcon className={`h-3.5 w-3.5 shrink-0 transition-colors ${hasActiveChild ? t.text : 'text-gray-400 group-hover:text-slate-600'}`} />
+                                        <span className="truncate">{group.title}</span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                        {hasActiveChild && !isOpen && (
+                                            <span className={`w-1.5 h-1.5 rounded-full ${t.primary}`} />
+                                        )}
+                                        <ChevronDown className={`h-3.5 w-3.5 text-gray-400 transition-transform duration-200 ${isOpen ? 'rotate-0' : '-rotate-90'}`} />
+                                    </div>
+                                </button>
+
+                                <div
+                                    className={`grid transition-all duration-200 ease-in-out ${
+                                        isOpen ? 'grid-rows-[1fr] opacity-100 mt-0.5' : 'grid-rows-[0fr] opacity-0'
+                                    }`}
+                                >
+                                    <div className="overflow-hidden">
+                                        <div className="ml-3 pl-2.5 border-l border-gray-100 space-y-0.5 py-0.5">
+                                            {group.items.map((item) => {
+                                                const Icon = item.icon;
+                                                const isActive = activeTab === item.id;
+                                                return (
+                                                    <button
+                                                        key={item.id}
+                                                        onClick={() => setActiveTab(item.id)}
+                                                        className={`
+                                                            w-full flex items-center justify-between px-2.5 py-1.5 text-[12.5px] font-medium rounded-lg transition-all duration-150 group relative cursor-pointer
+                                                            ${isActive ? `${t.light} ${t.text}` : 'text-slate-500 hover:bg-gray-50 hover:text-slate-900'}
+                                                        `}
+                                                    >
+                                                        <div className="flex items-center gap-2 min-w-0 relative z-10">
+                                                            <Icon className={`h-3.5 w-3.5 shrink-0 transition-colors ${isActive ? t.text : 'text-gray-400 group-hover:text-slate-600'}`} />
+                                                            <span className="truncate">{item.label}</span>
+                                                        </div>
+                                                        {isActive && <div className={`w-1 h-3.5 rounded-full shrink-0 ${t.primary}`} />}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        );
+                    })}
                 </nav>
 
                 <div className="p-3 border-t border-gray-50 bg-gray-50/30">
